@@ -1,6 +1,7 @@
 """Starting Pointy: builds the windows, routes UI events, and runs the 60 fps frame loop."""
 import logging
 import os
+import signal
 import threading
 import time
 import tkinter as tk
@@ -36,7 +37,10 @@ def main():
         return
     log.info("starting; brain %s at %s", cfg["model"], cfg["url"])
     root = tk.Tk()
-    root.report_callback_exception = lambda *exc: log.error("UI callback failed", exc_info=exc)
+    # Ctrl+C in the terminal: Tk swallows KeyboardInterrupt inside its callbacks, so ask the UI loop to quit instead.
+    signal.signal(signal.SIGINT, lambda *_: bus.ui.put(("quit", None)))
+    root.report_callback_exception = lambda *exc: (bus.ui.put(("quit", None)) if issubclass(exc[0], KeyboardInterrupt)
+                                                   else log.error("UI callback failed", exc_info=exc))
     panel = notch.Notch(root)
     bud = buddy.Buddy(root, mic_level=lambda: ears.mic.level, show_idle=lambda: cfg["buddy"] and not fullscreen[0])
     ink = marks.Ink(root)
@@ -263,4 +267,7 @@ def main():
     pump()
     root.mainloop()
     tray.stop()
+    mouth.stop_speaking()
     log.info("quit")
+    logging.shutdown()
+    os._exit(0)  # don't wait on helper threads stuck in audio, keyboard-hook or network calls
