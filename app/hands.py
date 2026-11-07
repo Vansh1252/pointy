@@ -1,8 +1,15 @@
-"""Doing things on the PC: clicks, typing, key presses, scrolling, and pasting dictation."""
+"""Doing things on the PC: clicks, typing, key presses, scrolling, opening sites and apps, and pasting dictation."""
+import os
+import re
+import subprocess
+import threading
 import time
-import tkinter as tk
+import urllib.parse
+import webbrowser
 
 from pynput import keyboard
+
+from . import win32
 KEY_NAMES = {"enter": keyboard.Key.enter, "return": keyboard.Key.enter, "tab": keyboard.Key.tab, "esc": keyboard.Key.esc, "escape": keyboard.Key.esc,
              "backspace": keyboard.Key.backspace, "delete": keyboard.Key.delete, "del": keyboard.Key.delete, "space": keyboard.Key.space,
              "up": keyboard.Key.up, "down": keyboard.Key.down, "left": keyboard.Key.left, "right": keyboard.Key.right, "home": keyboard.Key.home, "end": keyboard.Key.end,
@@ -47,23 +54,61 @@ def perform(act, rect):
             kb.release(k)
     elif a in ("scroll_down", "scroll_up"):
         m.scroll(0, -5 if a == "scroll_down" else 5)
+    elif a == "open":
+        open_target(act["text"])
+
+
+SITE = re.compile(r"^(https?://)?[\w-]+(\.[\w-]+)+(/\S*)?$", re.I)  # "youtube.com", "https://x.org/a"
+_apps = {}  # Start-menu app name -> its AppID, read once
+
+
+def start_apps():
+    """Every app in the Start menu, including built-in ones like Calculator, as {name: AppID}."""
+    if not _apps:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              "Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID }"],
+                             capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+        _apps.update(ln.split("\t", 1) for ln in out.splitlines() if ln.count("\t") == 1)
+    return _apps
+
+
+def find_app(name, apps=None):
+    """The AppID of the Start-menu app best matching a name ("calculator" -> Calculator), or None.
+    Only apps the Start menu already lists, so the model can never run an arbitrary program or command."""
+    apps = start_apps() if apps is None else apps
+    want = name.casefold().removesuffix(".exe").strip()
+    found = [n for n in apps if want in n.casefold() and "uninstall" not in n.casefold()]
+    best = min(found, key=lambda n: (n.casefold() != want, not n.casefold().startswith(want), len(n)), default=None)
+    return apps[best] if best else None
+
+
+def open_target(text):
+    """Open a website or an app in one step: a web address goes to the browser, an app name to its Start-menu
+    shortcut, and anything else ("YouTube") to the top web result for it."""
+    text = text.strip()
+    if not text:
+        raise RuntimeError("I wasn't told what to open.")
+    url = text.replace(" ", "+")  # "google.com/search?q=best laptops": spaces in a search address
+    if SITE.match(url):
+        webbrowser.open(url if url.lower().startswith("http") else "https://" + url)
+        return
+    app = find_app(text)
+    if app:
+        os.startfile("shell:AppsFolder\\" + app)
+        return
+    webbrowser.open("https://duckduckgo.com/?q=" + urllib.parse.quote("! " + text))  # "!" jumps to the top result
 _typer = None
 
 
-def type_text(root, text):
+def type_text(text):
     """Paste text into the focused app via the clipboard, then put the user's clipboard back.
     Pasting works in nearly every app and handles any language; typing key by key doesn't."""
     global _typer
     _typer = _typer or keyboard.Controller()
-    try:
-        old = root.clipboard_get()
-    except tk.TclError:  # empty, or not text (an image): nothing we can restore
-        old = None
-    root.clipboard_clear()
-    root.clipboard_append(text)
-    root.update()
+    old = win32.clipboard_text()  # None when empty or not text (an image): nothing we can restore
+    win32.set_clipboard_text(text)
     with _typer.pressed(keyboard.Key.ctrl):
         _typer.press("v")
         _typer.release("v")
     if old is not None:  # give the app a moment to read the clipboard before restoring it
-        root.after(700, lambda: (root.clipboard_clear(), root.clipboard_append(old)))
+        threading.Timer(0.7, win32.set_clipboard_text, (old,)).start()

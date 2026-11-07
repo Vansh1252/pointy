@@ -1,0 +1,14 @@
+{
+  "name": "pointy",
+  "version": "2.0.0",
+  "description": "A screen buddy that sees your screen, points at things and talks you through them.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "install-electron"
+  },
+  "devDependencies": {
+    "electron": "45.2.3"
+  }
+}

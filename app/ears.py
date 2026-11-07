@@ -1,5 +1,7 @@
 """Speech input: the microphone stream and Whisper speech-to-text (GPU first, CPU fallback)."""
+import collections
 import logging
+import re
 import threading
 import time
 
@@ -93,8 +95,8 @@ def transcribe(audio):
         # One decoding pass: Whisper's default retries at higher temperatures when unsure, which turned 13 s of
         # speech into 90 s of work on a laptop CPU (and repeated words). Not chaining segments stops loops too.
         segs, _ = whisper().transcribe(audio, vad_filter=True, hotwords=HOTWORDS, temperature=0.0,
-                                       condition_on_previous_text=False, **opts)
-        return " ".join(s.text for s in segs).strip()  # segs is lazy: errors surface here
+                                       condition_on_previous_text=False, max_new_tokens=MAX_TOKENS, **opts)
+        return speech_text(segs)  # segs is lazy: errors surface here
     try:
         return run()
     except Exception:
@@ -105,6 +107,62 @@ def transcribe(audio):
         with _whisper_lock:
             _whisper_cpu, _whisper = True, None
         return run()
+
+
+MAX_TOKENS = 120  # per 30 s of audio: more than anyone says, and it stops a "check, check, check..." loop early
+
+
+def speech_text(segs):
+    """The words of Whisper's segments, minus what it makes up from noise: a segment it thinks isn't speech,
+    or one that just repeats itself ("check, check, check, ...")."""
+    words = []
+    for s in segs:
+        if s.no_speech_prob > 0.6 and s.avg_logprob < -0.7:
+            continue
+        n = len(s.text.split())
+        if s.compression_ratio > 2.4 or (n >= 8 and len(set(s.text.lower().replace(",", " ").split())) < n / 4):
+            continue
+        words.append(s.text.strip())
+    return " ".join(words).strip()
+
+
+WAKE = re.compile(r"\bpoint(?:y|ie|ey|i)\b", re.I)  # how Whisper writes "Pointy" (and near misses)
+
+
+def wake_check(model):
+    """Look at the speech heard since the last check. Returns its audio chunks if they contain "Pointy", else None.
+    Checks once a burst of speech ends (or after 2.5 s of it), so only speech costs CPU, never silence."""
+    recent = list(mic.recent)
+    loud = [i for i, (_, is_loud) in enumerate(recent) if is_loud]
+    if not loud or model is None:
+        return None
+    ended = time.monotonic() - mic.last_loud > 0.4
+    if not ended and (loud[-1] - loud[0]) < 25:
+        return None
+    mic.recent.clear()
+    if len(loud) < 3:  # under 0.3 s of sound: a click, a cough or a tap on the desk, not "Pointy"
+        return None
+    chunks = [c for c, _ in recent]
+    try:
+        # No hint words here: told to expect "Hey Pointy", Whisper hears it in fan noise and music.
+        segs, _ = model.transcribe(np.concatenate(chunks).flatten(), language="en", beam_size=1, temperature=0.0,
+                                   condition_on_previous_text=False, vad_filter=True, max_new_tokens=40)
+        text = speech_text(segs)
+    except Exception:
+        log.exception("wake word check failed")
+        return None
+    # Only when it's how the sentence starts ("Hey Pointy, ...", "Pointy, ..."), not a mention in passing.
+    return chunks if WAKE.search(" ".join(text.split()[:3])) else None
+
+
+def speech_started():
+    """Follow-up listening: the audio heard so far if someone has started talking (most of the last 0.6 s was
+    loud, so a click or a cough doesn't count), else None."""
+    recent = list(mic.recent)
+    if len(recent) < 6 or sum(loud for _, loud in recent[-6:]) < 4 or time.monotonic() - mic.last_loud > 0.3:
+        return None
+    mic.recent.clear()
+    return [c for c, _ in recent]
 
 
 # Words Pointy hears often that Whisper may not expect; listing them makes them more likely to be heard right.
@@ -121,12 +179,23 @@ class Mic:
         self.stream, self.missing = None, False
         self.chunks, self.recording, self.level, self.started = [], threading.Event(), 0.0, 0.0
         self.mode = "ask"
+        self.recent = collections.deque(maxlen=40)  # the last 4 s while not recording, for the wake word
+        self.floor, self.last_loud = 0.003, 0.0      # background noise level; when speech was last heard
+        self.input_level = 0.0
 
     @property
     def ok(self):
         return self.stream is not None and self.stream.active
 
     def _on_audio(self, data, *_):
+        rms = float(np.sqrt(np.mean(data ** 2)))
+        self.input_level = min(1.0, rms * 9)  # always, for the mic meter in Settings
+        self.floor = min(rms, self.floor * 1.002 + 1e-6)  # drops to quiet at once, creeps up in steady noise
+        loud = rms > max(0.01, 3.5 * self.floor)
+        if loud:
+            self.last_loud = time.monotonic()
+        if not self.recording.is_set():
+            self.recent.append((data.copy(), loud))
         if self.recording.is_set():
             self.chunks.append(data.copy())
             self.level = min(1.0, float(np.sqrt(np.mean(data ** 2))) * 9)
@@ -145,7 +214,8 @@ class Mic:
             sd._terminate()  # rescan devices so a newly plugged mic is found
             sd._initialize()
         try:
-            stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", callback=self._on_audio)
+            stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=RATE // 10,
+                                    callback=self._on_audio)
             stream.start()
             self.stream = stream
             if self.missing:

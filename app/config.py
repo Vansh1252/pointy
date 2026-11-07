@@ -48,7 +48,9 @@ WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "small", "medium
 RATE_RANGE = (-5, 5)
 DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b-instruct",
             "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "natural:en_US-lessac-medium", "rate": 0, "whisper": "small.en", "buddy": True,
-            "confirm_actions": True, "web_search": True}
+            "confirm_actions": True, "web_search": True, "wake_word": False, "follow_up": True,
+            # Fast mode: questions go to a quick online vision model instead (the main model stays for when it's off)
+            "fast": False, "fast_provider": "Gemini", "fast_url": PROVIDERS["Gemini"], "fast_model": "gemini-2.5-flash"}
 
 
 def setup_logging():
@@ -58,6 +60,7 @@ def setup_logging():
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, handlers=handlers,
                         format="%(asctime)s %(levelname)s %(threadName)s: %(message)s")
+    logging.getLogger("faster_whisper").setLevel(logging.WARNING)  # it logs every transcription, wake checks included
     sys.excepthook = lambda *exc: (log.info("stopped with Ctrl+C") if issubclass(exc[0], KeyboardInterrupt)
                                    else log.critical("uncaught error", exc_info=exc))
     threading.excepthook = lambda a: log.critical("uncaught error in %s", a.thread and a.thread.name,
@@ -69,11 +72,14 @@ def validate(raw):
     c = dict(DEFAULTS)
     if not isinstance(raw, dict):
         return c
-    for k in ("url", "model", "voice"):
+    for k in ("url", "model", "voice", "fast_url", "fast_model"):
         if isinstance(raw.get(k), str):
             c[k] = raw[k].strip()
-    if not c["url"]:
-        c["url"] = DEFAULTS["url"]
+    for k in ("url", "fast_url", "fast_model"):
+        if not c[k]:
+            c[k] = DEFAULTS[k]
+    if raw.get("fast_provider") in PROVIDERS:
+        c["fast_provider"] = raw["fast_provider"]
     c["provider"] = raw.get("provider") if raw.get("provider") in PROVIDERS else "Custom"
     if raw.get("hotkey") in HOTKEYS:
         c["hotkey"] = raw["hotkey"]
@@ -86,12 +92,9 @@ def validate(raw):
     rate = raw.get("rate")
     if isinstance(rate, (int, float)) and not isinstance(rate, bool):
         c["rate"] = int(min(max(rate, RATE_RANGE[0]), RATE_RANGE[1]))
-    if isinstance(raw.get("web_search"), bool):
-        c["web_search"] = raw["web_search"]
-    if isinstance(raw.get("confirm_actions"), bool):
-        c["confirm_actions"] = raw["confirm_actions"]
-    if isinstance(raw.get("buddy"), bool):
-        c["buddy"] = raw["buddy"]
+    for k in ("web_search", "confirm_actions", "buddy", "wake_word", "fast", "follow_up"):
+        if isinstance(raw.get(k), bool):
+            c[k] = raw[k]
     if "provider" not in raw:  # fresh install
         c["provider"] = DEFAULTS["provider"]
     return c

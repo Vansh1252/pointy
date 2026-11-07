@@ -1,4 +1,4 @@
-"""Screenshots of the primary monitor, and circle-to-ask regions."""
+"""Screenshots of the monitor you're working on (the one with the mouse), and circle-to-ask regions."""
 import base64
 import io
 
@@ -7,6 +7,7 @@ import mss
 import numpy as np
 
 from . import style
+from . import win32
 MAX_EDGE = 1280  # screenshot long edge sent to the model
 
 
@@ -14,10 +15,16 @@ def primary_monitor(monitors):
     return next((m for m in monitors[1:] if m.get("is_primary")), monitors[1])
 
 
+def monitor_at(monitors, x, y):
+    """The monitor the point is on (the mouse: where the user is working), else the primary one."""
+    return next((m for m in monitors[1:] if m["left"] <= x < m["left"] + m["width"] and m["top"] <= y < m["top"] + m["height"]),
+                None) or primary_monitor(monitors)
+
+
 def grab_screen():
-    """Full-resolution image of the primary monitor + its (left, top, width, height) in desktop pixels."""
+    """Full-resolution image of the monitor with the mouse + its (left, top, width, height) in desktop pixels."""
     with mss.MSS() as s:
-        mon = primary_monitor(s.monitors)
+        mon = monitor_at(s.monitors, *win32.cursor_pos())
         shot = s.grab(mon)
     img = Image.frombytes("RGB", shot.size, shot.rgb)
     return img, (mon["left"], mon["top"], img.width, img.height)
@@ -33,7 +40,7 @@ def encode(img, max_edge=MAX_EDGE):
 
 
 def screenshot():
-    """JPEG of the primary monitor + its (left, top, width, height) in desktop pixels."""
+    """JPEG of the monitor with the mouse + its (left, top, width, height) in desktop pixels."""
     img, geom = grab_screen()
     return encode(img), geom
 
@@ -68,3 +75,16 @@ def region_images(img, geom, region):
     full = img.copy()
     ImageDraw.Draw(full).ellipse((x1 - 6, y1 - 6, x2 + 6, y2 + 6), outline=(255, 140, 0), width=6)
     return full, crop
+
+
+def same_screen(a, b, size=(96, 54)):
+    """Whether two screenshots (base64 JPEG) show the same screen: a ticking clock or a blinking caret
+    doesn't count as a change, a scrolled page or a new window does."""
+    if a == b:
+        return True
+    try:
+        x, y = (np.asarray(Image.open(io.BytesIO(base64.b64decode(s))).convert("L").resize(size), float) for s in (a, b))
+    except Exception:
+        return False
+    diff = np.abs(x - y)
+    return diff.mean() < 1.5 and (diff > 24).mean() < 0.01

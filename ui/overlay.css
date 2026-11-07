@@ -1,0 +1,115 @@
+/* The see-through layer over the screen: the buddy arrow, its speech bubble, and what Pointy draws. */
+:root {
+  --marigold: #f5b700;
+  --coral: #ff6b5e;
+  --paper: #fbf8f0;
+  --paper-edge: #e9e2d0;
+  --type: #2a2722;
+  --label: #946800;
+  --board: #262420;
+  --board-text: #f6f3ea;
+  --spring: cubic-bezier(.34, 1.45, .55, 1);
+}
+html, body {
+  margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent;
+  user-select: none; cursor: default;
+  font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+}
+#world { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+svg path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.under { stroke: rgba(8, 7, 5, .32); }
+.over { stroke: var(--marigold); }
+#trail { stroke: var(--marigold); stroke-width: 4; opacity: .9; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
+.ripple { fill: none; stroke: var(--marigold); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+
+/* ---- the buddy ---- */
+#buddy { position: absolute; left: 0; top: 0; overflow: visible; will-change: transform; transition: opacity .25s; }
+#buddy.hidden { opacity: 0; }
+#arrow polygon {
+  fill: var(--marigold); stroke: #fff; stroke-width: 1.8; stroke-linejoin: round;
+  transition: fill .3s;
+  filter: drop-shadow(0 2.5px 2.5px rgba(10, 8, 4, .45));
+}
+/* still listening for a follow-up: a soft coral ring breathes round the arrow */
+#ear { fill: none; stroke: var(--coral); stroke-width: 2; opacity: 0; transform-origin: 70px 70px; transition: opacity .4s; }
+#buddy.follow #ear { opacity: .7; animation: ear 1.6s ease-in-out infinite; }
+@keyframes ear { 50% { transform: scale(1.25); opacity: .25; } }
+#halo line { stroke: var(--coral); stroke-width: 2.6; stroke-linecap: round; }
+
+/* ---- the speech bubble: warm paper, like a note held up next to the arrow ---- */
+.bubble { position: absolute; left: 0; top: 0; will-change: transform; pointer-events: none; }
+.bubble .card {
+  position: relative; max-width: 300px; padding: 10px 15px 11px;
+  background: var(--paper); color: var(--type); border-radius: 15px;
+  box-shadow: 0 0 0 1px var(--paper-edge), 0 12px 32px rgba(18, 14, 6, .30), 0 2px 6px rgba(18, 14, 6, .18);
+  font-size: 14.5px; line-height: 1.4; letter-spacing: .005em;
+  opacity: 0; transform: scale(.9); transform-origin: 0 0;
+  transition: opacity .16s ease-out, transform .16s ease-out;
+}
+.bubble.show .card { opacity: 1; transform: none; transition: opacity .2s ease-out, transform .42s var(--spring); }
+.bubble.fx .card { transform-origin: 100% 0; }
+.bubble.fy .card { transform-origin: 0 100%; }
+.bubble.fx.fy .card { transform-origin: 100% 100%; }
+/* the tail points back at the arrow */
+.bubble .card::before {
+  content: ""; position: absolute; width: 13px; height: 13px; background: var(--paper);
+  left: 15px; top: -5px; transform: rotate(45deg); border-radius: 2px;
+  box-shadow: -1px -1px 0 0 var(--paper-edge);
+}
+.bubble.fx .card::before { left: auto; right: 15px; }
+.bubble.fy .card::before { top: auto; bottom: -5px; box-shadow: 1px 1px 0 0 var(--paper-edge); }
+.label {
+  font-family: Bahnschrift, "Segoe UI Variable Display", sans-serif; font-weight: 600; font-size: 12.5px;
+  color: var(--label); margin-bottom: 2px; letter-spacing: .01em;
+}
+.label:empty { display: none; }
+.text { display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden; position: relative; }
+.text .w { display: inline-block; opacity: 0; filter: blur(3px); transform: translateY(3px);
+  transition: opacity .3s ease-out, filter .3s ease-out, transform .35s ease-out; }
+.text .w.on { opacity: 1; filter: none; transform: none; }
+
+#think .card { padding: 11px 15px; }
+.dots { display: flex; gap: 6px; height: 12px; align-items: center; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--type); opacity: .35;
+  animation: hop 1.1s ease-in-out infinite; }
+.dots i:nth-child(2) { animation-delay: .14s; }
+.dots i:nth-child(3) { animation-delay: .28s; }
+@keyframes hop { 0%, 60%, 100% { transform: none; opacity: .3; } 30% { transform: translateY(-4px); opacity: .85; } }
+
+/* ---- translations laid over the original text ---- */
+.tl {
+  position: absolute; display: flex; align-items: center; overflow: hidden; box-sizing: border-box;
+  padding: 1px 6px; border-radius: 6px; background: var(--paper); color: var(--type); line-height: 1.2;
+  box-shadow: 0 0 0 1px var(--paper-edge), 0 3px 10px rgba(18, 14, 6, .25);
+  opacity: 0; transform: translateY(4px) scale(.98);
+  transition: opacity .3s ease-out, transform .45s var(--spring);
+}
+.tl.on { opacity: 1; transform: none; }
+.tl.out { opacity: 0; transition: opacity .3s; }
+
+/* ---- drawings ---- */
+.canvas { position: absolute; left: 0; top: 0; display: none; }
+.canvas.on { display: block; }
+.canvas svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.canvas text { stroke: none; }
+.card {
+  /* squared-paper dots below the title */
+  background: linear-gradient(var(--board) 0 50px, transparent 50px) no-repeat,
+              radial-gradient(rgba(255, 250, 235, .11) 1px, transparent 1.3px) 9px 9px / 18px 18px,
+              var(--board);
+  border-radius: 18px;
+  box-shadow: 0 0 0 1px rgba(255, 250, 235, .07), 0 24px 60px rgba(0, 0, 0, .42), 0 4px 12px rgba(0, 0, 0, .25);
+  opacity: 0; transform: translateY(10px) scale(.97);
+  transition: opacity .3s ease-out, transform .5s var(--spring);
+}
+.card.show { opacity: 1; transform: none; }
+.card .title {
+  position: absolute; left: 28px; top: 15px; font-family: Bahnschrift, sans-serif; font-weight: 600;
+  font-size: 17px; color: var(--marigold); letter-spacing: .01em;
+}
+.f-title { font-family: Bahnschrift, sans-serif; font-weight: 600; }
+.f-node { font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; font-weight: 600; }
+.f-small { font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; }
+.f-hand { font-family: "Ink Free", "Segoe Print", cursive; }
+.outlined { stroke: rgba(8, 7, 5, .8) !important; stroke-width: 4.4px; paint-order: stroke; stroke-linejoin: round; }

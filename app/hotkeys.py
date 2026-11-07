@@ -11,6 +11,7 @@ from . import config
 from . import ears
 from . import mouth
 from . import screen
+from . import win32
 from .config import cfg
 
 log = logging.getLogger("pointy")
@@ -28,6 +29,8 @@ held = set()  # keys currently down, as pynput reports them
 stroke = []   # mouse path while asking, for circle-to-ask (appended by the UI thread)
 MODES = {"ask": "hotkey", "dictate": "dictate_hotkey"}  # recording mode -> its setting
 LISTEN_STATE = {"ask": "listening", "dictate": "dictating"}
+hands_free = [False]  # the current recording was started by "Hey Pointy", not by holding keys
+quiet = [False]       # ...and by a follow-up: if it turns out to be noise, drop it without a word
 
 
 def combo_held(setting):
@@ -46,7 +49,7 @@ def on_press(key, injected=False, *_):  # pynput 1.8 passes an "injected" flag
     if key == keyboard.Key.esc:
         bus.ui.put(("escape", None))
     if ears.mic.recording.is_set():
-        if not in_combo(key, MODES[ears.mic.mode]):  # e.g. Ctrl+Shift+T: they're using a shortcut, not talking
+        if not hands_free[0] and not in_combo(key, MODES[ears.mic.mode]):  # e.g. Ctrl+Shift+T: they're using a shortcut, not talking
             ears.mic.stop()
             bus.ui.put(("state", bus.rest_state()))
         return
@@ -54,19 +57,44 @@ def on_press(key, injected=False, *_):  # pynput 1.8 passes an "injected" flag
         return
     for mode, setting in MODES.items():
         if combo_held(setting):
-            bus.cancel.set()     # stop presenting the previous answer
-            mouth.stop_speaking()  # otherwise the mic hears Pointy's own voice
-            if not ears.mic.ok:
-                bus.ui.put(("notice", ears.NO_MIC))
-                return
-            stroke.clear()
-            ears.mic.start(mode)
-            bus.ui.put(("state", LISTEN_STATE[mode]))
-            threading.Thread(target=ears.live_preview, args=(lambda text: bus.ui.put(("hearing", text)),),
-                             daemon=True, name="live-preview").start()
-            if mode == "ask":
-                brain.prewarm()  # the model gets ready while they're still speaking
+            start_listening(mode)
             return
+
+
+def start_listening(mode, heard=(), follow_up=False):
+    """Start recording a question (or dictation). `heard`: audio already captured, e.g. "Hey Pointy, ...".
+    Returns False if there's no microphone."""
+    bus.cancel.set()     # stop presenting the previous answer
+    mouth.stop_speaking()  # otherwise the mic hears Pointy's own voice
+    if not ears.mic.ok:
+        bus.ui.put(("notice", ears.NO_MIC))
+        return False
+    stroke.clear()
+    bus.follow_up.update(armed=False, until=0.0)
+    quiet[0] = follow_up
+    ears.mic.start(mode)
+    ears.mic.chunks.extend(heard)
+    hands_free[0] = bool(heard)  # started by voice: typing meanwhile doesn't cancel it
+    bus.ui.put(("state", LISTEN_STATE[mode]))
+    threading.Thread(target=ears.live_preview, args=(lambda text: bus.ui.put(("hearing", text)),),
+                     daemon=True, name="live-preview").start()
+    if mode == "ask":
+        brain.prewarm()  # the model gets ready while they're still speaking
+    return True
+
+
+def finish_listening():
+    """Stop recording and send what was said to the worker (a too-short tap is dropped)."""
+    mode, audio = ears.mic.mode, ears.mic.stop()
+    if audio and time.monotonic() - ears.mic.started >= config.MIN_TALK:
+        if mode == "ask":
+            region = screen.circled_region(list(stroke))
+            bus.ui.put(("stroke", region))
+            bus.jobs.put(("voice", {"audio": audio, "region": region, "quiet": quiet[0]}))
+        else:
+            bus.jobs.put(("dictate", audio))
+    else:
+        bus.ui.put(("state", bus.rest_state()))
 
 
 @guarded
@@ -74,21 +102,66 @@ def on_release(key, injected=False, *_):
     if injected:
         return
     held.discard(key)
+    mods = {keyboard.Key.ctrl, keyboard.Key.ctrl_l, keyboard.Key.ctrl_r, keyboard.Key.shift, keyboard.Key.shift_l,
+            keyboard.Key.shift_r}
+    if explain_pending[0] and not held & mods:  # Ctrl and Shift are up: now copying is safe
+        explain_pending[0] = False
+        bus.cancel.set()
+        mouth.stop_speaking()
+        bus.jobs.put(("explain", None))
+        return
     if ears.mic.recording.is_set() and in_combo(key, MODES[ears.mic.mode]) and not combo_held(MODES[ears.mic.mode]):
-        mode, audio = ears.mic.mode, ears.mic.stop()
-        if audio and time.monotonic() - ears.mic.started >= config.MIN_TALK:
-            if mode == "ask":
-                region = screen.circled_region(list(stroke))
-                bus.ui.put(("stroke", region))
-                bus.jobs.put(("voice", {"audio": audio, "region": region}))
-            else:
-                bus.jobs.put(("dictate", audio))
-        else:
-            bus.ui.put(("state", bus.rest_state()))
+        finish_listening()
+
+
+WAKE_SILENCE, WAKE_MAX = 1.3, 15.0  # after "Hey Pointy": stop at this much quiet, or after this long
+FOLLOW_UP_SECS = 6.0  # after an answer: how long Pointy keeps listening for a follow-up
+
+
+def wake_word():
+    """Listen for "Hey Pointy" while the setting is on, and for a follow-up right after an answer; then record
+    until the user stops talking. Runs on its own thread for the whole session; cheap while there's no speech."""
+    f = bus.follow_up
+    while True:
+        time.sleep(0.2)
+        if f["armed"] and not mouth.speaker.busy and not ears.mic.recording.is_set():
+            f.update(armed=False, until=time.monotonic() + FOLLOW_UP_SECS)  # it has finished speaking: your turn
+            ears.mic.recent.clear()
+            continue
+        following = time.monotonic() < f["until"]
+        if not (cfg["wake_word"] or following) or bus.paused.is_set() or ears.mic.recording.is_set() or mouth.speaker.busy:
+            ears.mic.recent.clear()  # never react to Pointy's own voice, or to speech from before it was allowed
+            continue
+        heard = ears.speech_started() if following else ears.wake_check(ears.preview_model())
+        if heard is None or ears.mic.recording.is_set() or not start_listening("ask", heard, follow_up=following):
+            continue
+        log.info("heard a follow-up" if following else "heard the wake word")
+        t0 = time.monotonic()
+        while ears.mic.recording.is_set() and ears.mic.mode == "ask":
+            time.sleep(0.1)
+            now = time.monotonic()
+            if (now - ears.mic.last_loud > WAKE_SILENCE and now - t0 > 1.0) or now - t0 > WAKE_MAX:
+                finish_listening()
+                break
+
+
+explain_pending = [False]  # Ctrl+Shift+Space was pressed; explain the selection once the keys are let go
+
+
+def _down(vk):
+    return bool(win32.user32.GetAsyncKeyState(vk) & 0x8000)
 
 
 def key_filter(listener, msg, data):
-    """While an action waits for approval, Enter and Esc belong to Pointy and don't reach the app."""
+    """While an action waits for approval, Enter and Esc belong to Pointy and don't reach the app.
+    Ctrl+Shift+Space (explain the selection) is Pointy's too."""
+    if data.vkCode == 0x20 and _down(0x11) and _down(0x10) and not _down(0x12):  # Space with Ctrl+Shift, no Alt
+        if msg in (0x100, 0x104) and not bus.paused.is_set():
+            explain_pending[0] = True
+            if ears.mic.recording.is_set():  # holding Ctrl+Shift started a question; this isn't one
+                ears.mic.stop()
+            bus.ui.put(("state", "thinking"))
+        listener.suppress_event()
     if bus.awaiting.is_set() and data.vkCode in (0x0D, 0x1B):  # VK_RETURN, VK_ESCAPE
         if msg in (0x100, 0x104):  # WM_KEYDOWN, WM_SYSKEYDOWN
             if data.vkCode == 0x0D:

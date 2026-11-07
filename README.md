@@ -6,8 +6,15 @@ You can change the shortcut in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 o
 
 ## What it can do
 - **Answer questions about what's on your screen**: "what does this error mean?", "where's the export button?", "summarize this page".
+- **Teach you step by step**: ask "how do I…?" ("how do I export this as a PDF?", "walk me through turning on dark mode") and Pointy shows **one step at a time**: it circles the thing to click, says what to do, and waits while **you** do it. When you've clicked it (or typed, pressed the keys, or scrolled), it looks at the screen again and shows the next step, until it says you're done. Click the wrong thing and it gently points you back. The pill says **Your turn** while it waits. Esc stops; it gives up politely if you leave it for 2½ minutes. Pointy never clicks for you in this mode.
+- **Point exactly**: the model only sees a shrunk screenshot, so its boxes are rough. Pointy asks Windows (UI Automation) what's really under that spot, and snaps the arrow, circle or click to the real button, field or menu item, matching its name when it can. This takes about 0.1 s. If nothing fits, it uses the model's box.
+- **Just ask a follow-up**: after a spoken answer, Pointy keeps listening for 6 seconds, so you can say "and how do I undo that?" without the hotkey. A soft coral ring breathes round the arrow and the pill says "Still listening" while it waits. Coughs, clicks and the "Thank you." that speech models hear in background noise are ignored. Turn it off in Settings → Talking to Pointy.
+- **Translate your screen**: "translate this page to English", "what does this say in English?" Pointy lays each translation over the original text (headings, paragraphs, buttons), on paper-coloured labels that appear top to bottom. Esc or your next question removes them; they go by themselves after 2 minutes. To translate copied text instead, mention the clipboard ("translate what I copied").
+- **Every monitor**: Pointy looks at the monitor your mouse is on, and the arrow, bubbles, drawings and cards work on every screen. The arrow can fly from one monitor to another.
+- **Fast mode**: turn it on in Settings to send questions to a fast online vision model (Gemini by default) instead of your own model. Answers take a few seconds instead of 15–40 s. Your main model stays set up for when you turn it off.
 - **Dictate anywhere**: hold **Ctrl + Alt**, speak, and let go. What you said is typed into whatever app you're in (email, chat, documents). Your clipboard is put back afterwards.
-- **Do things for you**: ask it to *do* something ("click Save", "open Settings and turn on dark mode") and it works one action at a time: click, type, press keys or scroll, then looks at the screen again before the next one. By default it circles each action first and waits: **Enter** does it, **Esc** stops (those two keys don't reach your app while it waits). Turn off "Ask before each action" in Settings for auto mode: each action shows for 1.5 s, and pressing Esc or moving your mouse stops it. It stops after 12 actions, stops if it repeats itself, and never types passwords or payment details. Pointy's own windows are hidden from its screenshots.
+- **Open sites and apps, and search them**: "open YouTube", "I need the calculator", "search YouTube for lofi music", "google best laptops", "find shoes on Amazon". Searches open the site's own results page. Websites open in your browser and apps from your Start menu in one step, with no clicking around and no need to press Enter. Only apps already in your Start menu can be opened, and anything else goes to the top web result for that name.
+- **Do things for you**: ask it to *do* something ("click Save", "open Settings and turn on dark mode") and it works one action at a time: open, click, type, press keys or scroll, then looks at the screen again before the next one. By default it circles each action first and waits: **Enter** does it, **Esc** stops (those two keys don't reach your app while it waits). Turn off "Ask before each action" in Settings for auto mode: each action shows for 1.5 s, and pressing Esc or moving your mouse stops it. It stops after 12 actions, stops if it repeats itself, and never types passwords or payment details. Pointy's own windows are hidden from its screenshots.
 - **Web search**: when a question needs facts that aren't on your screen (latest versions, prices, news, anything recent), the model asks for a search. Pointy looks it up on DuckDuckGo (no key needed), reads the top two pages, answers, and lists its sources in the chat. Only the search words go to DuckDuckGo, never your screenshot. Turn it off in Settings.
 - **Read the whole page**: for questions like "summarise this", "explain this article" or "read the whole page", Pointy copies the full text of the window you're working in (select all + copy, then your clipboard is put back), so it can answer about parts scrolled out of view. This only runs in browsers (Chrome, Edge, Firefox, Brave, Opera, Vivaldi), Word, Notepad and PDF readers. It never runs in terminals or unknown apps, and never if it can't bring your window to the front. The screenshot is taken first, and afterwards the page stays highlighted until you click.
 - **Circle to ask**: while holding Ctrl + Shift to ask, loop your mouse around something ("what is this?") and a marigold line follows it. Pointy sends the screenshot with your circle outlined, so it knows exactly what you mean. On big screens (wider than about 2000 px) it also sends a sharp zoomed-in crop, so small text stays readable. Ordinary mouse movement while you talk doesn't count.
@@ -16,6 +23,12 @@ You can change the shortcut in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 o
 - **Starts talking sooner**: answers are streamed, so Pointy starts speaking as soon as the first spoken line is written, while the model is still writing the explanation, steps or drawing.
 - **Explain with a drawing**: ask how something works, or ask for a diagram or chart, and Pointy sketches it on an ink-blue card in the middle of the screen. It can draw a **flow** (boxes and arrows), a **timeline**, a **mind map**, **bar**, **pie** and **line charts**, and **pictures** of things ("draw a ship"). A picture is a second request to the model for a line drawing (SVG), so it takes longer (about 30-60 s on an 8B model), and how good it looks depends on the model. For flows, timelines and mind maps, each part is drawn while the voice explains it, with the arrow holding the pen. The card stays up for about 20 s; Esc or your next question clears it.
 - **Draw on your screen**: ask it to mark things up ("draw a circle here and write 'check'", "cross out the due date and write 'paid'") and it draws circles, boxes, underlines, lines, arrows, ticks, crosses and **handwritten notes** right on the screen. "Here" means where your mouse is.
+- **Explain selected text**: select text anywhere (code, an email, a paragraph in another language) and press **Ctrl + Shift + Space**. Pointy copies it, explains it, and puts your clipboard back. Follow up by voice ("translate it to Hindi"). In terminals it copies with Ctrl + Shift + C, so a running program is never stopped.
+- **Reminders and timers**: "remind me in 20 minutes to call Ravi", "set a timer for 5 minutes", "remind me at 6 pm to leave". Pointy says it out loud when it's due, even after a restart (they're saved in `%APPDATA%\Pointy\reminders.json`). The next one shows in the pill, and the **Memory & reminders** tab lists them with a Cancel link.
+- **Clipboard helper**: "rewrite what I copied more politely", "translate my clipboard to Hindi", "make this a table and copy it". The result goes on your clipboard, ready to paste. Pointy only reads your clipboard when you mention copying, the clipboard or pasting.
+- **"Hey Pointy"**: turn on "Start when I say Hey Pointy" in Settings and just talk: "Hey Pointy, what's this error?". It records until you stop talking for about a second. The listening runs on your PC only (a small speech model checks for the name, and only while someone is speaking), and it ignores Pointy's own voice.
+- **Faster follow-ups**: ask "tell me more" or "why?" while the screen hasn't changed, and Pointy continues the same request instead of sending a new screenshot, so the model server can reuse its work on the image. In one test a follow-up took 13 s; the same question with a fresh screenshot took 34 s, though that answer was also longer.
+- **Watch mode**: "tell me when the download finishes", "let me know when the tests are done". Pointy looks at the screen every few seconds and speaks up when it happens. "Stop watching" stops it; it gives up after 2 hours.
 - **Shows what it hears**: while you hold the key, the bubble shows your words as you speak, so you can spot a mishearing before it answers. After you let go, it shows what it heard until the answer comes.
 - **Natural voice**: answers are read by a natural-sounding neural voice that runs on your PC (no internet needed after a one-time ~63 MB download). Pick Lessac, Ryan or Amy (US) or Jenny or Alan (UK) in Settings, or a Windows voice.
 - **Draw on your screen**: answers can come with up to 5 steps. For each step the arrow flies over and draws a hand-drawn **circle**, **box**, **underline** or **arrow** around the right thing while it speaks that step. The drawing fades when the answer ends. Press Esc, or start a new question, to stop it.
@@ -27,23 +40,25 @@ You can change the shortcut in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 o
 
 The arrow is marigold when ready and shows a coral ring that moves with your voice while listening. A bubble of dots means it's thinking, and it turns grey when paused.
 
-The buddy draws in a small see-through window that moves with the arrow, so it never covers your screen. How all the code fits together is explained in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+The buddy, its bubble and the drawings live in a see-through, click-through layer over the screen, so they never get in the way of your mouse. How all the code fits together is explained in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 ## What it can't do (yet)
-- Click or type for you. It only points and explains.
-- See more than your main monitor.
-- Wake up when you say its name. You use the hotkey.
+- Connect to your accounts (Gmail, Calendar, Notion).
+- Run long jobs on your PC: background tasks can only search the web and write files in their own folder.
 
 ## Setup
+You need Python 3.12 and [Node.js](https://nodejs.org) 22.12 or newer (the windows are an Electron app).
 ```
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\pythonw pointy.py
+py pointy.py
 ```
-Use `pythonw` to run without a console window, or `python` to see logs.
+The first start runs `npm install` in `ui\`, which downloads Electron (about 100 MB). After that, `py pointy.py` (or `npm start` inside `ui\`) opens Pointy, and the console shows the log. Ctrl + C in the console, or Quit in the tray menu, closes it.
 
 ## Choosing the brain
 Open the **Settings** tab, pick a provider, press ↻ to list its models, then press **Test connection** and **Save**.
+
+**Fast mode** (top of Settings) is a second brain for when speed matters more than privacy. Turn it on, pick a provider (Gemini is the default: get a key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), paste the key, press ↻ to list its models, then **Test fast model** and **Save**. The test says how long the answer took. Fast mode sends your screenshots to that service, and the Settings page says so.
 
 | Provider | Notes |
 |---|---|
@@ -79,10 +94,10 @@ Pointy listens for its own words (draw, circle, diagram, chart, and so on), so t
 Settings → Speech model. `small.en` is the default (about 6 s for a 7 s question on a 4-core laptop CPU). Use `small` or `medium` if you mix Hindi or another language into your English; they translate what you say into English for the model. `base.en` is faster but mishears more.
 
 ## When something goes wrong
-Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard, how long speech-to-text took, the model's answer and steps, how long the model took, and any errors. Check there first, especially when running with `pythonw`, which shows no console.
+Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard, how long speech-to-text took, the model's answer and steps, how long the model took, and any errors. Check there first.
 
 - **No microphone:** Pointy keeps running and you can type questions. It checks every few seconds and reconnects when a mic appears.
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 60 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 77 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.

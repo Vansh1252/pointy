@@ -173,4 +173,5 @@ def context_overflow(message):
 
 
 def list_models(s=None):
-    return sorted(m["id"] for m in request("/models", s=s).get("data") or [])  # Ollama sends null when empty
+    # Ollama sends null when empty; Gemini names models "models/gemini-...", but chat wants them without "models/"
+    return sorted(m["id"].removeprefix("models/") for m in request("/models", s=s).get("data") or [])

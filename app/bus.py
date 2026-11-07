@@ -16,3 +16,7 @@ approved = threading.Event()
 task_jobs = queue.Queue()
 task_stop = threading.Event()
 task_running = threading.Event()
+watching = {"until": "", "stop": threading.Event()}
+# After a spoken answer Pointy keeps listening briefly, so a follow-up needs no hotkey: "armed" until it has
+# finished speaking, then open until "until".
+follow_up = {"armed": False, "until": 0.0}  # watch mode: what Pointy is looking out for, if anything

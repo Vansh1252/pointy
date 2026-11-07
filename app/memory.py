@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -11,6 +12,9 @@ log = logging.getLogger("pointy")
 MEMORY_FILE = config.HOME / "memory.json"
 MAX_MEMORIES = 100
 _memory_lock = threading.Lock()
+# Small models keep saving the current request as a "fact"; lasting wishes come as "Prefers ..." instead.
+# ponytail: a word-pattern guess; "User wants answers in Hindi" is dropped too and has to be said as a preference.
+REQUEST = re.compile(r"^\s*(the )?user (just |has )?(asked|wants|requested|is asking|would like|needs)\b", re.I)
 
 
 def load_memories():
@@ -37,14 +41,16 @@ def remember(texts, forget_ids=()):
         items = load_memories()
         removed = [m["text"] for m in items if m["id"] in set(forget_ids)]
         items = [m for m in items if m["id"] not in set(forget_ids)]
-        known = {m["text"].casefold() for m in items}
+        known = {m["text"].casefold().rstrip(".") for m in items}
         next_id = max((m["id"] for m in items), default=0) + 1
         added = []
         for t in texts:
             t = " ".join(t.split())[:200]
-            if t and t.casefold() not in known:
+            if REQUEST.match(t):  # "User asked for art on screen": what they just asked, not a fact about them
+                continue
+            if t and t.casefold().rstrip(".") not in known:
                 items.append({"id": next_id, "text": t, "added": time.strftime("%Y-%m-%d")})
-                known.add(t.casefold())
+                known.add(t.casefold().rstrip("."))
                 added.append(t)
                 next_id += 1
         items = items[-MAX_MEMORIES:]  # ponytail: oldest drop off at 100; summarise them if that's ever too few

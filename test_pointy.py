@@ -7,12 +7,14 @@ from pathlib import Path
 import numpy as np
 from pynput import keyboard
 
-from app import brain, buddy, bus, config, conversation, ears, hands, hotkeys, llm, marks, memory, mouth, pagetext, prompts, replies, screen, sketches, style, tasks, web, win32
+from app import brain, bus, config, conversation, ears, hands, hotkeys, llm, marks, memory, mouth, pagetext, prompts, replies, screen, sketches, style, tasks, teach, uia, web, win32
 
 GEOM = (-1920, 0, 1920, 1080)  # primary monitor sits to the right of another one
 screen.screenshot = lambda: ("ZmFrZQ==", GEOM)  # never touch the real screen
 mouth.speak = lambda *a, **k: None
 mouth.speak_wait = lambda text: None
+uia.controls_at = lambda x, y: []  # never read the real screen's controls
+config.cfg["fast"] = False
 ANSWER = ('Sure! ```json\n{"say": "Here is how to save.", "steps": [{"say": "Click Save.", "mark": "circle", '
           '"label": "Save", "bbox_2d": [450, 950, 550, 1000]}]}\n```')
 
@@ -97,6 +99,10 @@ def test_config_roundtrip_is_atomic():
 def test_monitor_and_target():
     mons = [{}, {"left": -1920, "top": 0}, {"left": 0, "top": 0, "is_primary": True}]
     assert screen.primary_monitor(mons) is mons[2]
+    mons = [{}, {"left": -1920, "top": 0, "width": 1920, "height": 1080},
+            {"left": 0, "top": 0, "width": 2560, "height": 1440, "is_primary": True}]
+    assert screen.monitor_at(mons, -500, 300) is mons[1] and screen.monitor_at(mons, 100, 100) is mons[2]
+    assert screen.monitor_at(mons, 9999, 9999) is mons[2]  # off every screen: the primary one
     assert replies.to_rect((500, 0, 1000, 1000), GEOM) == (-960.0, 0.0, 0.0, 1080.0)
 
 def test_ask_retries_without_optional_params():
@@ -116,7 +122,7 @@ def test_unreachable_server_message():
 
 def test_questions_run_one_at_a_time():
     real_ask, live, peak = brain.ask, [0], [0]
-    def slow_ask(text, past, region=None, on_say=None):
+    def slow_ask(text, past, region=None, on_say=None, **kw):
         live[0] += 1; peak[0] = max(peak[0], live[0]); time.sleep(0.3); live[0] -= 1
         return {"say": f"answer to {text}", "steps": []}, GEOM
     brain.ask = slow_ask
@@ -132,7 +138,7 @@ def test_questions_run_one_at_a_time():
 
 def test_escape_cancels_a_thinking_question():
     real_ask = brain.ask
-    brain.ask = lambda text, past, region=None, on_say=None: (time.sleep(1.5), ({"say": "late", "steps": []}, GEOM))[1]
+    brain.ask = lambda text, past, region=None, on_say=None, **kw: (time.sleep(1.5), ({"say": "late", "steps": []}, GEOM))[1]
     bus.history.clear(); drain()
     bus.jobs.put(("text", "slow one"))
     time.sleep(0.3)
@@ -302,7 +308,7 @@ def test_reply_memory_fields_are_cleaned():
 def test_answer_saves_memories_the_model_asks_for():
     def run():
         real = brain.ask
-        brain.ask = lambda text, past, region=None, on_say=None: ({"say": "Nice to meet you.", "details": "", "steps": [], "act": replies.parse_act(None),
+        brain.ask = lambda text, past, region=None, on_say=None, **kw: ({"say": "Nice to meet you.", "details": "", "steps": [], "act": replies.parse_act(None),
                                           "remember": ["Vansh is building Pointy."], "forget": []}, GEOM)
         try:
             drain(); bus.cancel.clear()
@@ -550,15 +556,53 @@ def test_sketch_layout_and_card():
     wide = {"kind": "flow", "title": "t", "edges": [], "bars": [],
             "nodes": [{"id": str(i), "label": f"Step {i}", "say": ""} for i in range(6)]}
     assert sketches.sketch_layout(wide, 1280)[0] <= 1280 * style.SS  # shrinks to fit a small screen
-    import tkinter as tk
-    root = tk.Tk(); root.withdraw()
+    # what the UI gets: plain JSON in DIPs, fonts as names, colours as hex
+    from app import main
+    pie = main.sketch_payload(replies.parse_sketch({"kind": "pie", "title": "share", "bars": [
+        {"label": "a", "value": 1}, {"label": "b", "value": 3}]}))
+    data = json.loads(json.dumps(pie, default=lambda o: o.tolist()))
+    assert data["title"] == "Share" and data["auto"] and data["w"] < 1000
+    slice1 = data["pieces"][1]
+    assert slice1["wedge"]["a0"] == -90 and slice1["color"] == "#f5b700" and slice1["texts"][0]["font"] == "small"
+    assert all(len(pt) == 2 for ln in slice1["lines"] for pt in ln)
+    flow = main.sketch_payload(replies.parse_sketch(FLOW))
+    assert not flow["auto"] and flow["pieces"][0]["texts"][0]["font"] == "node"
+
+
+def test_every_engine_event_reaches_the_ui_as_json():
+    from app import main
+    sent, real = [], (main.send, mouth.speak)
+    main.send = lambda kind, data=None: sent.append(json.loads(json.dumps({"t": kind, "d": data}, default=lambda o: o.tolist())))
+    mouth.speak = lambda *a, **k: None
+    rect = (100, 100, 300, 160)
+    reply = replies.parse_reply(json.dumps({"say": "Here.", "details": "x" * 300, "steps": [
+        {"say": "First.", "mark": "circle", "label": "A", "bbox_2d": [0, 0, 500, 500]}]}))
+    act = {"action": "click", "text": "", "label": "Save", "say": ""}
+    shape = {"shape": "note", "rect": (50, 50, 300, 90), "text": "look", "say": "Look."}
+    events = [("state", "thinking"), ("reply", ("Oops.",)), ("sources", ["1. a (b.com)"]), ("notice_quiet", "hi"),
+              ("stroke", None), ("hearing", "what"), ("heard", "what is"), ("say_early", "Here."),
+              ("sketch", replies.parse_sketch(FLOW)), ("sketch_part", {"id": "enc", "say": "Reads.", "label": "Encoder"}),
+              ("sketch_done", None), ("drawing", [shape]), ("draw_part", ("shape0", shape)), ("drawing_done", None),
+              ("task_start", ("job", "C:/x")), ("task_progress", "reading"),
+              ("task_done", ("job", "C:/x", {"ok": True, "summary": "Done.", "files": ["a.md"]})),
+              ("answer", reply), ("step", (0, 2, reply["steps"][0], rect)), ("done", None),
+              ("act_preview", (act, rect, True)), ("memory", (["likes tea"], [])), ("act_clear", None),
+              ("act_end", ("All done.", ["Click Save"])), ("reminder", "Reminder: stretch"), ("notice", "No mic."),
+              ("log", ("You", "hello")), ("escape", None), ("note", "Saved."), ("voices", ["v"]),
+              ("open", None), ("translate", [((10, 10, 200, 40), "Hello")]), ("teach_step", (1, {"say": "Click Save.", "mark": "circle", "rect": rect})),
+              ("teach_end", ("Done!", ["Click Save"])), ("teach_end", (None, []))]
     try:
-        sk = sketches.Sketch(root)
-        sk.start(replies.parse_sketch({"kind": "bars", "title": "t", "bars": [{"label": "a", "value": 1}, {"label": "b", "value": 2}]}))
-        frame = sk.render(time.perf_counter() + 5)
-        assert frame.getpixel((frame.width // 2, frame.height - 40))[3] >= 250  # a solid card, no see-through holes
+        for kind, data in events:
+            main.handle(kind, data)
     finally:
-        root.destroy()
+        main.send, mouth.speak = real
+        bus.cancel.clear()
+    kinds = {m["t"] for m in sent}
+    assert {"labels"} <= {m["t"] for m in sent}
+    assert {"say", "chat", "sketch", "reveal", "linger", "drawing", "link", "hint", "unread", "memory", "escape", "open"} <= kinds
+    step = next(m["d"] for m in sent if m["t"] == "say" and m["d"]["label"] == "1. A")
+    assert step["ink"] and step["target"] == step["ink"][0][0]  # flies to where the pen starts, then draws
+    assert not any(m["t"] == "say" and m["d"]["text"] == "Here." and m["d"]["sticky"] is False for m in sent)  # said early: not twice
 
 
 def test_task_files_stay_in_their_folder():
@@ -811,23 +855,228 @@ def test_picture_is_fetched_while_the_intro_is_spoken():
     assert next(d for k, d in msgs if k == "sketch")["picture"][1] == (0, 0, 10, 10)
     assert any(k == "notice_quiet" and "couldn't draw" in d for k, d in msgs)
 
+def test_follow_up_on_the_same_screen_continues_the_last_request():
+    def last_messages():
+        return Fake.bodies[-1]["messages"]
+    brain.last_turn.clear(); Fake.bodies.clear()
+    reply, _ = brain.ask("what is this?", [])
+    past = [{"role": "user", "content": "what is this?"}, {"role": "assistant", "content": replies.answer_text(reply)}]
+    brain.ask("tell me more", past)
+    roles = [m["role"] for m in last_messages()]
+    assert roles == ["system", "user", "assistant", "user"], roles
+    assert last_messages()[1]["content"][0]["type"] == "image_url"  # the first question's screenshot, sent again as-is
+    assert last_messages()[2]["content"] == ANSWER                # with the model's own answer, word for word
+    assert last_messages()[3]["content"].startswith("tell me more")  # and no new screenshot
+    brain.ask("tell me more", [])  # history cleared in between: start fresh
+    assert last_messages()[-1]["content"][0]["type"] == "image_url"
+    real = screen.screenshot
+    screen.screenshot = lambda: ("b3RoZXI=", GEOM)  # a different screen: start fresh
+    try:
+        brain.ask("what is this?", [])
+        brain.ask("and now?", [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}])
+    finally:
+        screen.screenshot = real
+    assert last_messages()[-1]["content"][0]["type"] == "image_url"
+
+def test_same_screen_ignores_small_changes():
+    from PIL import Image, ImageDraw
+    base = Image.new("RGB", (1280, 720), (240, 240, 240))
+    ImageDraw.Draw(base).rectangle((100, 100, 700, 500), fill=(30, 60, 120))
+    clock, scrolled = base.copy(), base.copy()
+    ImageDraw.Draw(clock).text((1220, 700), "18:42", fill=(0, 0, 0))   # the taskbar clock ticked
+    ImageDraw.Draw(scrolled).rectangle((100, 300, 700, 700), fill=(200, 30, 30))  # the page changed
+    a, b, c = (screen.encode(im) for im in (base, clock, scrolled))
+    assert screen.same_screen(a, b) and not screen.same_screen(a, c) and not screen.same_screen(a, "bm90IGFuIGltYWdl")
+
+class _Seg:
+    def __init__(self, text, no_speech_prob=0.1, avg_logprob=-0.3, compression_ratio=1.2):
+        self.text, self.no_speech_prob, self.avg_logprob, self.compression_ratio = text, no_speech_prob, avg_logprob, compression_ratio
+
+def test_made_up_words_from_noise_are_dropped():
+    loop = " check," * 30  # what Whisper wrote for 5 s of background noise
+    assert ears.speech_text([_Seg(" Draw a ship."), _Seg(loop), _Seg(" Thanks.", no_speech_prob=0.9, avg_logprob=-1.2)]) == "Draw a ship."
+    assert ears.speech_text([_Seg(" yes yes yes")]) == "yes yes yes"  # a short real repeat is kept
+    assert ears.speech_text([_Seg(" Hey Pointy.", compression_ratio=2.6)]) == ""
+
+class _FakeWhisper:
+    def __init__(self, text):
+        self.text, self.calls = text, 0
+    def transcribe(self, audio, **kw):
+        self.calls += 1
+        return [_Seg(self.text)], None
+
+def test_wake_word_only_reacts_to_its_name_after_speech():
+    speech = [(np.full((1600, 1), 0.05, np.float32), True)] * 12
+    def check(text, recent, quiet_for=1.0):
+        ears.mic.recent.clear(); ears.mic.recent.extend(recent)
+        ears.mic.last_loud = time.monotonic() - quiet_for
+        model = _FakeWhisper(text)
+        return ears.wake_check(model), model.calls
+    assert check("Hey Pointy, what's this?", [(np.zeros((1600, 1), np.float32), False)] * 10) == (None, 0)  # silence: no work
+    assert check("Hey Pointy", speech, quiet_for=0.1) == (None, 0)  # still talking: wait for the end
+    assert check("Hey Pointy", speech[:2] + [(np.zeros((1600, 1), np.float32), False)] * 5) == (None, 0)  # a click
+    heard, calls = check(" Hey Pointy, what's this?", speech)
+    assert calls == 1 and len(heard) == 12 and not ears.mic.recent  # the words are kept for the question
+    for text, woke in (("Pointie, draw a box", True), ("Can you point at the button?", False),
+                       ("I was pointing at it", False), ("Hey Pointy.", True),
+                       ("so I told him that Pointy is cool", False)):  # a mention in passing isn't a call
+        assert (check(text, speech)[0] is not None) == woke, text
+
+def test_hands_free_question_is_sent_and_not_cancelled_by_typing():
+    def run():
+        assert hotkeys.start_listening("ask", [np.zeros((1600, 1), np.float32)])
+        assert len(ears.mic.chunks) == 1 and hotkeys.hands_free[0]
+        _keys(("down", "a"), ("up", "a"))  # typing while talking to Pointy hands-free
+        assert ears.mic.recording.is_set()
+        ears.mic.started -= 1
+        hotkeys.finish_listening()
+        kind, data = bus.jobs.get(timeout=1)
+        assert kind == "voice" and len(data["audio"]) == 1
+    _with_combo(run)
+    hotkeys.hands_free[0] = False
+
+def test_watch_mode_speaks_up_once_it_happens_and_can_be_stopped():
+    assert replies.parse_reply(json.dumps({"say": "Sure.", "watch": "The download has finished."}))["watch"] == "The download has finished."
+    real_check, real_every, looks = brain.check_watch, conversation.WATCH_EVERY, []
+    def check(until):
+        looks.append(until)
+        return len(looks) >= 3, "Your download has finished."
+    brain.check_watch, conversation.WATCH_EVERY = check, 0.02
+    try:
+        drain()
+        conversation.watch("The download has finished.")
+        deadline = time.time() + 3
+        while conversation.watching["until"] and time.time() < deadline:
+            time.sleep(0.02)
+        msgs = drain()
+        assert len(looks) == 3 and ("notice", "Your download has finished.") in msgs
+        assert conversation.watching["until"] == ""
+        brain.check_watch = lambda until: (False, "")
+        conversation.watch("Ravi replied.")
+        assert conversation.watching["until"] == "Ravi replied."
+        conversation.watch("stop")
+        assert conversation.watching["until"] == "" and any("Stopped watching" in str(d) for _, d in drain())
+    finally:
+        brain.check_watch, conversation.WATCH_EVERY = real_check, real_every
+        conversation.watching["stop"].set()
+
+def test_open_goes_straight_to_the_site_or_app():
+    import webbrowser
+    opened, real = [], (webbrowser.open, hands.start_apps, hands.os.startfile)
+    webbrowser.open = opened.append
+    hands.start_apps = lambda: {"Calculator": "Microsoft.WindowsCalculator!App", "Google Chrome": "Chrome",
+                                "Uninstall Chrome": "x", "Notepad++": "npp", "Notepad": "Microsoft.WindowsNotepad!App"}
+    hands.os.startfile = opened.append
+    try:
+        for text in ("youtube.com", "https://example.org/a?b=1", "calculator", "Notepad", "chrome", "YouTube",
+                     "google.com/search?q=best laptops"):
+            hands.open_target(text)
+    finally:
+        webbrowser.open, hands.start_apps, hands.os.startfile = real
+    assert opened[:2] == ["https://youtube.com", "https://example.org/a?b=1"]
+    assert opened[2:5] == ["shell:AppsFolder\\Microsoft.WindowsCalculator!App", "shell:AppsFolder\\Microsoft.WindowsNotepad!App",
+                           "shell:AppsFolder\\Chrome"]  # exact name beats "Notepad++"; uninstallers never match
+    assert opened[5].startswith("https://duckduckgo.com/?q=") and "YouTube" in opened[5]  # not an app: top web result
+    assert opened[6] == "https://google.com/search?q=best+laptops"  # a search page, spaces fixed
+    act = replies.parse_act({"action": "open", "bbox_2d": [], "text": "youtube.com", "label": ""})
+    assert act["action"] == "open" and replies.describe(act) == "Open youtube.com"
+
+def test_fields_nobody_asked_for_are_dropped():
+    def reply(**kw):
+        return {"act": {"action": "none"}, "task": "", "watch": "", **kw}
+    # what the 8B model sent for "Open YouTube for me.": an action plus a made-up task and watch
+    r = replies.only_what_was_asked(reply(act={"action": "open"}, task="Open YouTube for the user.",
+                                          watch="YouTube opens."), "Open YouTube for me.")
+    assert r["task"] == "" and r["watch"] == ""
+    r = replies.only_what_was_asked(reply(act={"action": "open"}, search="best laptops"), "google best laptops")
+    assert r["search"] == ""  # it opens the search; it doesn't look it up itself first
+    r = replies.only_what_was_asked(reply(task="Find a way to open YouTube."), "I need to open YouTube")
+    assert r["task"] == ""
+    assert replies.only_what_was_asked(reply(watch="The download has finished."), "Tell me when the download finishes")["watch"]
+    assert replies.only_what_was_asked(reply(watch="stop"), "never mind, stop that")["watch"] == "stop"
+    assert replies.only_what_was_asked(reply(task="Write a report on GPUs."), "research GPUs and write me a report")["task"]
+
+def test_reminders_are_kept_and_announced_when_due():
+    import datetime as dt
+    from app import reminders
+    old = reminders.FILE
+    with tempfile.TemporaryDirectory() as d:
+        reminders.FILE = Path(d) / "reminders.json"
+        try:
+            now = dt.datetime(2026, 11, 7, 19, 30)
+            assert reminders.when(20, "", now) == now.timestamp() + 1200
+            assert reminders.when(0, "18:00", now) == dt.datetime(2026, 11, 8, 18, 0).timestamp()  # passed: tomorrow
+            assert reminders.when(0, "21:15", now) == dt.datetime(2026, 11, 7, 21, 15).timestamp()
+            assert reminders.when(0, "25:99", now) is None and reminders.when(0, "", now) is None
+            a = reminders.add("Call Ravi", time.time() - 1)
+            b = reminders.add("Leave for the gym", time.time() + 3600)
+            assert "Leave for the gym" in reminders.prompt_note() and f"{b}." in reminders.prompt_note()
+            assert [r["id"] for r in reminders.due_now()] == [a] and reminders.due_now() == []  # announced once
+            assert [r["text"] for r in reminders.cancel([b])] == ["Leave for the gym"] and reminders.load() == []
+        finally:
+            reminders.FILE = old
+    r = replies.parse_reply(json.dumps({"say": "Sure.", "remind": {"minutes": 20, "at": "", "text": "Call Ravi"}}))
+    assert r["remind"] == {"minutes": 20.0, "at": "", "text": "Call Ravi"}
+    assert replies.parse_reply(json.dumps({"say": "x", "remind": {"minutes": 0, "at": "", "text": ""}}))["remind"] is None
+    assert replies.parse_reply(json.dumps({"say": "x", "remind": {"minutes": 0, "at": "6pm", "text": "a"}}))["remind"] is None
+    asked = replies.only_what_was_asked(dict(r, act={"action": "none"}, task="", watch="Ravi is called."), "Remind me in 20 minutes to call Ravi")
+    assert asked["remind"] and asked["watch"] == ""  # a reminder isn't a watch
+    assert replies.only_what_was_asked(dict(r, act={"action": "none"}), "what's on my screen?")["remind"] is None
+
+def test_clipboard_text_only_when_asked():
+    r = {"act": {"action": "none"}, "clipboard": "Could you send me the file, please?"}
+    assert replies.only_what_was_asked(dict(r), "rewrite what I copied more politely")["clipboard"]
+    assert replies.only_what_was_asked(dict(r), "what does this page say?")["clipboard"] == ""
+    sent, real = [], (win32.set_clipboard_text, conversation.reminders.add)
+    win32.set_clipboard_text = sent.append
+    try:
+        drain()
+        conversation.reminders_and_clipboard({"remind": None, "cancel_reminders": [], "clipboard": "Hello there."})
+    finally:
+        win32.set_clipboard_text = real[0]
+    assert sent == ["Hello there."] and any("clipboard" in str(d) for _, d in drain())
+
+def test_explain_key_copies_the_selection_and_asks_about_it():
+    asked, real = [], (pagetext.read_selection, conversation.answer)
+    conversation.answer = lambda text, region=None, extra="": asked.append((text, extra))
+    try:
+        pagetext.read_selection = lambda: "x = [i * i for i in range(10)]"
+        conversation.explain_selection()
+        pagetext.read_selection = lambda: None  # nothing selected: say how to use it
+        drain()
+        conversation.explain_selection()
+    finally:
+        pagetext.read_selection, conversation.answer = real
+    assert len(asked) == 1 and "x = [i * i for i in range(10)]" in asked[0][1]
+    assert not pagetext.wants_page(asked[0][0])  # it must not also select-all the page
+    assert any(k == "notice" and "Select some text first" in d for k, d in drain())
+
+def test_ctrl_shift_space_explains_once_the_keys_are_up():
+    class Data:
+        vkCode = 0x20
+    class Listener:
+        suppressed = 0
+        def suppress_event(self):
+            Listener.suppressed += 1
+    real = hotkeys._down
+    hotkeys._down = lambda vk: vk in (0x11, 0x10)  # Ctrl and Shift are down, Alt isn't
+    try:
+        while not bus.jobs.empty():
+            bus.jobs.get_nowait()
+        hotkeys.held.clear(); hotkeys.held.add(keyboard.Key.ctrl_l)
+        hotkeys.key_filter(Listener(), 0x100, Data())
+        assert hotkeys.explain_pending[0] and Listener.suppressed == 1  # the app never sees the Space
+        assert bus.jobs.empty()  # not yet: Ctrl is still down, and copying now would send Ctrl+Shift+C
+        hotkeys.on_release(keyboard.Key.ctrl_l, False)
+        assert bus.jobs.get(timeout=1) == ("explain", None) and not hotkeys.explain_pending[0]
+    finally:
+        hotkeys._down = real
+        hotkeys.held.clear()
+
 def test_privacy_note():
     assert "stay on this PC" in config.privacy_note("http://localhost:11434/v1")
     assert "unencrypted" in config.privacy_note("http://192.168.1.20:11434/v1")
     assert "api.openai.com" in config.privacy_note("https://api.openai.com/v1")
-
-def test_bubble_is_capped():
-    b = buddy.Bubble("word " * 400, "Label")
-    assert len(b.lines) <= buddy.Bubble.MAX_LINES and b.words[-1] == "…"
-    assert b.size[1] < 400 * style.DPI * style.SS
-
-def test_bubble_flips_at_screen_edges():
-    W, H, screen = style.px(400), style.px(300), (1920, 1080)
-    _, fx, fy = buddy.layout((300, 300), W, H, True, screen)
-    assert (fx, fy) == (False, False)
-    _, fx, fy = buddy.layout((1850, 1040), W, H, True, screen)
-    assert (fx, fy) == (True, True)
-
 
 def test_steps_are_presented_in_order_and_stop_on_cancel():
     reply = replies.parse_reply(json.dumps({"say": "Two steps.", "steps": [
@@ -856,6 +1105,120 @@ def test_ink_marks_sit_around_the_element():
     assert x1 - 10 <= head[0] <= x2 + 10 and y1 - 10 <= head[1] <= y2 + 10  # the arrow ends at the element
     assert marks.ink_path("point", rect) == []
 
+
+def test_fast_mode_sends_questions_to_the_fast_model():
+    seen, real = [], llm.chat
+    llm.chat = lambda body, s=None, **kw: (seen.append((body["model"], (s or config.cfg)["url"])), ANSWER)[1]
+    cfg = config.cfg
+    old = {k: cfg[k] for k in ("fast", "fast_url", "fast_model")}
+    try:
+        brain.last_turn.clear()
+        cfg.update(fast=True, fast_url="https://fast.example/v1", fast_model="quick-vision")
+        brain.ask("where is save?", [])
+        assert seen[-1] == ("quick-vision", "https://fast.example/v1")
+        cfg["fast"] = False
+        brain.last_turn.clear()
+        brain.ask("where is save?", [])
+        assert seen[-1] == (cfg["model"], cfg["url"])
+    finally:
+        llm.chat = real
+        cfg.update(old)
+    c = config.validate({"fast": "yes", "fast_url": "", "fast_provider": "Nope"})
+    assert c["fast"] is False and c["fast_url"] == config.PROVIDERS["Gemini"] and c["fast_provider"] == "Gemini"
+
+
+def test_pointing_snaps_to_the_real_control():
+    guess = (500, 300, 560, 330)  # the model's box: a little off, and too small
+    export = ((540, 296, 640, 334), "Export", 50000)
+    def probe(x, y):
+        if 540 <= x <= 640 and 296 <= y <= 334:
+            return [export, ((0, 0, 1920, 1040), "Main window", 50032)]
+        return [((0, 0, 1920, 1040), "Main window", 50032)]
+    assert uia.snap(guess, "Export", probe) == (540.0, 296.0, 640.0, 334.0)
+    # nothing that fits (only the whole window): keep the model's box
+    assert uia.snap(guess, "Export", lambda x, y: [((0, 0, 1920, 1040), "Main window", 50032)]) == guess
+    # a plain label only counts when its name matches
+    label = lambda x, y: [((505, 302, 555, 328), "Some text", 50020)]
+    assert uia.snap(guess, "Export", label) == guess
+    def broken(x, y):
+        raise OSError("UIA unavailable")
+    assert uia.snap(guess, "Export", broken) == guess
+    assert uia.locate([], GEOM) is None
+
+
+def test_teach_waits_for_the_user_to_do_each_step():
+    from pynput import keyboard as kb
+    step = {"action": "click", "rect": (100, 100, 200, 140), "say": "Click Save.", "label": "Save"}
+    q = queue.Queue(); q.put(("click", (150, 120)))
+    assert teach.wait_for_user(step, "a", q, changed=lambda: False) == "done"
+    missed = []
+    q = queue.Queue(); q.put(("click", (900, 900)))  # somewhere else, and nothing changed: one hint
+    assert teach.wait_for_user(step, "a", q, changed=lambda: False, timeout=2.0, on_miss=lambda: missed.append(1)) == "timeout"
+    assert missed == [1]
+    q = queue.Queue(); q.put(("click", (900, 900)))  # they did it another way: the screen changed
+    assert teach.wait_for_user(step, "a", q, changed=lambda: True) == "done"
+    typing = {**step, "action": "type"}
+    q = queue.Queue(); q.put(("key", "a")); q.put(("key", kb.Key.enter))
+    assert teach.wait_for_user(typing, "a", q, changed=lambda: False) == "done"
+    bus.cancel.set()
+    try:
+        assert teach.wait_for_user(step, "a", queue.Queue(), changed=lambda: False) == "cancel"
+    finally:
+        bus.cancel.clear()
+
+
+def test_teach_mode_shows_one_step_at_a_time_until_done():
+    reply = replies.parse_reply(json.dumps({"say": "Let's export it.", "steps": [
+        {"say": "Click File.", "mark": "circle", "label": "File", "bbox_2d": [0, 0, 50, 30]},
+        {"say": "Then Export.", "mark": "circle", "label": "Export", "bbox_2d": [0, 40, 50, 70]}]}))
+    assert teach.wants("how do I export this as a PDF?", reply)
+    assert not teach.wants("what is this?", reply)
+    nexts = iter([replies.parse_act({"action": "click", "bbox_2d": [0, 40, 50, 70], "label": "Export", "say": "Now click Export."},
+                                    allowed=(*prompts.ACTIONS, "done", "stuck")),
+                  replies.parse_act({"action": "done", "say": "Nice, it's exported!"}, allowed=(*prompts.ACTIONS, "done", "stuck"))])
+    asked = []
+    drain(); bus.cancel.clear()
+    teach.run("how do I export?", reply, GEOM, lambda text: None,
+              ask_next=lambda done: (asked.append(list(done)), (next(nexts), GEOM))[1],
+              wait=lambda step, on_miss: "done")
+    events = drain()
+    steps = [d for k, d in events if k == "teach_step"]
+    assert [s[1]["say"] for s in steps] == ["Click File.", "Now click Export."] and steps[0][1]["rect"]
+    assert asked == [["Click File"], ["Click File", "Click Export"]]
+    assert events[-1] == ("teach_end", ("Nice, it's exported!", ["Click File", "Click Export"]))
+    # the user walks away: it stops politely
+    drain()
+    teach.run("how do I export?", reply, GEOM, lambda text: None, ask_next=lambda done: None, wait=lambda s, m: "timeout")
+    assert drain()[-1][1][0].startswith("I'll stop here")
+
+def test_translations_are_laid_over_the_screen():
+    reply = replies.parse_reply(json.dumps({"say": "It's a login page.", "translate": [
+        {"bbox_2d": [100, 100, 300, 130], "text": "Sign in"}, {"bbox_2d": [], "text": "no box"},
+        {"bbox_2d": [100, 200, 300, 230], "text": ""}]}))
+    assert reply["translate"] == [{"box": (100.0, 100.0, 300.0, 130.0), "text": "Sign in"}]
+    assert replies.only_what_was_asked(dict(reply), "translate this page to English")["translate"]
+    assert not replies.only_what_was_asked(dict(reply), "what is this page?")["translate"]  # not asked: not shown
+    drain(); bus.cancel.clear()
+    conversation.present(reply, GEOM)
+    shown = [d for k, d in drain() if k == "translate"]
+    assert shown == [[(replies.to_rect((100.0, 100.0, 300.0, 130.0), GEOM), "Sign in")]]
+
+
+def test_follow_up_listening_ignores_the_room():
+    assert conversation.is_follow_up("and how do I undo that?")
+    assert not conversation.is_follow_up("Thank you.") and not conversation.is_follow_up("so")
+    mic, real = ears.mic, list(ears.mic.recent)
+    chunk = np.zeros((1600, 1), np.float32)
+    try:
+        mic.recent.clear()
+        mic.recent.extend([(chunk, False)] * 4 + [(chunk, True)])  # a click: one loud moment
+        mic.last_loud = time.monotonic()
+        assert ears.speech_started() is None
+        mic.recent.extend([(chunk, True)] * 4)  # someone talking
+        heard = ears.speech_started()
+        assert heard is not None and len(heard) == 9 and not mic.recent
+    finally:
+        mic.recent.clear(); mic.recent.extend(real)
 
 if __name__ == "__main__":
     conversation.start_worker()

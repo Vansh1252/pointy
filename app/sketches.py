@@ -1,16 +1,12 @@
-"""Diagrams and charts Pointy draws on a card to explain an idea."""
+"""Layouts for the diagrams, charts and freehand drawings Pointy draws (the UI animates them)."""
 import math
 import re
-import time
 import xml.etree.ElementTree as ET
 
-from PIL import Image, ImageDraw
 import numpy as np
 
-from . import layered
 from . import marks
 from . import style
-from . import win32
 
 
 def _flow_layers(ids, edges):
@@ -179,9 +175,11 @@ def _bars(spec, screen_w, pad, title_h):
         h = max(style.px(3), plot_h * max(0.0, b["value"]) / top)
         x1 = x0 + i * (bw + gap)
         outline = np.array([[x1, base_y], [x1, base_y - h], [x1 + bw, base_y - h], [x1 + bw, base_y]], float)
+        color = style.CHART[i % len(style.CHART)]
         texts = [(x1 + bw / 2, base_y - h - style.px(6), f"{b['value']:g}", style.SK_SMALL, style.PAPER, "ms"),
                  (x1 + bw / 2, base_y + style.px(8), b["label"][:14], style.SK_SMALL, style.MUTED_RGB, "ma")]
-        pieces.append({**_piece([outline], texts, dur=0.55), "id": f"bar{i}", "fill": (x1, base_y - h, x1 + bw, base_y)})
+        pieces.append({**_piece([outline], texts, dur=0.55), "id": f"bar{i}", "fill": (x1, base_y - h, x1 + bw, base_y),
+                       "color": color})
     return W, H, pieces
 
 
@@ -191,18 +189,23 @@ def _pie(spec, screen_w, pad, title_h):
     total = sum(b["value"] for b in bars) or 1
     R = style.px(105)
     c = np.array([pad + R + style.px(10), title_h + pad + R + style.px(6)])
-    W = int(c[0] + R + style.px(170))
-    H = int(c[1] + R + pad + style.px(10))
+    row_h = style.px(24)
+    legend_x, legend_y = c[0] + R + style.px(34), c[1] - row_h * len(bars) / 2 + row_h / 2
+    label_w = max(style.SK_SMALL.getlength(f"{b['label'][:14]}  100%") for b in bars)
+    W = int(legend_x + style.px(22) + label_w + pad)
+    H = int(max(c[1] + R, legend_y + row_h * len(bars)) + pad + style.px(10))
     pieces = [{**_piece([_ring(c, R)], [], dur=0.6), "id": "circle"}]
     angle = -math.pi / 2
     for i, b in enumerate(bars):
         share = b["value"] / total
+        color = style.CHART[i % len(style.CHART)]
         edge = np.array([c, c + R * np.array([math.cos(angle), math.sin(angle)])])
-        mid = angle + share * math.pi
-        out = c + (R + style.px(16)) * np.array([math.cos(mid), math.sin(mid)])
-        anchor = "lm" if math.cos(mid) >= -0.2 else "rm"
-        text = (out[0], out[1], f"{b['label'][:14]} {share:.0%}", style.SK_SMALL, style.PAPER, anchor)
-        pieces.append({**_piece([edge], [text], dur=0.4), "id": f"slice{i}"})
+        y = legend_y + i * row_h
+        s = style.px(6)
+        text = (legend_x + style.px(16), y, f"{b['label'][:14]}  {share:.0%}", style.SK_SMALL, style.PAPER, "lm")
+        pieces.append({**_piece([edge], [text], dur=0.4), "id": f"slice{i}", "color": color,
+                       "wedge": ((c[0] - R, c[1] - R, c[0] + R, c[1] + R), math.degrees(angle), math.degrees(angle + share * 2 * math.pi)),
+                       "fill": (legend_x - s, y - s, legend_x + s, y + s)})
         angle += share * 2 * math.pi
     return W, H, pieces
 
@@ -415,128 +418,3 @@ def drawing_layout(shapes):
         texts = [((x - ox) * style.SS, (y - oy) * style.SS, t, f, c, a, True) for x, y, t, f, c, a in notes]
         pieces.append({**_piece(lines, texts, dur=0.6 if lines else 0.35), "id": f"shape{i}", "say": s.get("say", "")})
     return W, H, pieces, (ox, oy)
-
-
-class Sketch:
-    """A card in the middle of the screen where Pointy draws a diagram or chart, piece by piece,
-    with a pen the buddy can hold. Click-through, hidden from screenshots, redrawn only while moving."""
-
-    FADE = 0.4
-
-    def __init__(self, root):
-        self.layer = layered.LayeredWindow(root)
-        self.pieces, self.base, self.origin = [], None, (0, 0)
-        self.fade_t0 = self.hide_at = None
-        self.shown_static = False
-
-    def start(self, spec):
-        sw, sh = win32.user32.GetSystemMetrics(0), win32.user32.GetSystemMetrics(1)
-        W, H, self.pieces = sketch_layout(spec, sw)
-        W, H = int(W), int(H)
-        pad = style.px(14)
-        base = style.card(W, H, style.px(18), alpha=252, pad=pad, shadow=120, blur=7, drop=4)
-        d = ImageDraw.Draw(base)
-        d.text((pad + style.px(28), pad + style.px(16)), spec["title"][:1].upper() + spec["title"][1:60], font=style.SK_TITLE, fill=style.MARIGOLD + (255,))
-        for p in self.pieces:  # piece coordinates are inside the card; move them onto the padded canvas
-            p["lines"] = [ln + pad for ln in p["lines"]]
-            p["texts"] = [(x + pad, y + pad, *rest) for x, y, *rest in p["texts"]]
-            if "fill" in p:
-                f = p["fill"]
-                p["fill"] = (f[0] + pad, f[1] + pad, f[2] + pad, f[3] + pad)
-        self.base = base
-        self.origin = ((sw - base.width / style.SS) / 2, max(style.px(60) / style.SS, sh * 0.16))
-        self.fade_t0 = self.hide_at = None
-        self.shown_static = False
-        if spec["kind"] in DATA_KINDS:  # charts draw themselves, one piece after another
-            self.reveal_all()
-
-    def start_drawing(self, shapes):
-        """A freehand drawing straight on the screen (no card): shapes and handwritten notes."""
-        W, H, self.pieces, self.origin = drawing_layout(shapes)
-        self.base = Image.new("RGBA", (W, H))
-        self.fade_t0 = self.hide_at = None
-        self.shown_static = False
-
-    def reveal(self, piece_id):
-        """Start drawing one piece, right after whatever is still being drawn."""
-        now = time.perf_counter()
-        busy_until = max((p["t0"] + p["dur"] for p in self.pieces if p["t0"] is not None), default=now)
-        for p in self.pieces:
-            if p["id"] == piece_id and p["t0"] is None:
-                p["t0"] = max(now, busy_until)
-                self.shown_static = False
-
-    def reveal_all(self):
-        for p in self.pieces:
-            self.reveal(p["id"])
-
-    def linger(self, seconds=20.0):
-        """After the explanation: keep the drawing up to study, then fade it."""
-        self.reveal_all()
-        self.hide_at = time.perf_counter() + seconds
-
-    def fade(self):
-        if self.pieces and self.fade_t0 is None:
-            self.fade_t0 = time.perf_counter()
-
-    def clear(self):
-        self.pieces, self.base, self.fade_t0, self.hide_at = [], None, None, None
-        self.layer.show(Image.new("RGBA", (1, 1)), -10, -10)
-
-    def pen(self):
-        """Where the pen is right now (desktop px), while a piece is being drawn; else None."""
-        now = time.perf_counter()
-        for p in self.pieces:
-            if p["t0"] is not None and p["t0"] <= now < p["t0"] + p["dur"]:
-                tip = marks.Ink._partial(p, marks.Ink._progress(p, now))[1]
-                if tip is not None:
-                    return (self.origin[0] + tip[0] / style.SS, self.origin[1] + tip[1] / style.SS)
-        return None
-
-    def render(self, now):
-        """The card as drawn at time `now` (RGBA, device px), or None once it has faded away."""
-        alpha = 1.0
-        if self.fade_t0 is not None:
-            alpha = 1 - (now - self.fade_t0) / self.FADE
-            if alpha <= 0:
-                return None
-        canvas = self.base.copy()
-        # Draw onto a separate transparent layer, then composite it: drawing straight onto the card would
-        # replace its pixels, so soft edges and fills would punch see-through holes in it.
-        overlay = Image.new("RGBA", canvas.size)
-        d = ImageDraw.Draw(overlay)
-        under, over = round(style.INK_W * 1.9 * style.DPI * style.SS), round(style.INK_W * 0.85 * style.DPI * style.SS)
-        for p in self.pieces:
-            if p["t0"] is None or now < p["t0"]:
-                continue
-            prog = marks.Ink._progress(p, now)
-            if "fill" in p and prog > 0.6:
-                d.rectangle(p["fill"], fill=style.MARIGOLD + (int(70 * min(1.0, (prog - 0.6) / 0.4)),))
-            style.draw_strokes(d, marks.Ink._partial(p, prog)[0], under, over)
-            t_alpha = min(1.0, max(0.0, (now - p["t0"] - p["dur"] * 0.5) / 0.35))  # words appear as the pen finishes
-            if t_alpha > 0:
-                for x, y, text, f, color, anchor, *outlined in p["texts"]:
-                    edge = {"stroke_width": round(2.2 * style.DPI * style.SS), "stroke_fill": (5, 8, 16, int(210 * t_alpha))}
-                    d.text((x, y), text, font=f, fill=tuple(color) + (int(255 * t_alpha),), anchor=anchor,
-                           **(edge if outlined and outlined[0] else {}))  # handwritten notes need an edge on light screens
-        canvas.alpha_composite(overlay)
-        frame = canvas.reduce(style.SS)
-        if alpha < 1:
-            frame.putalpha(frame.getchannel("A").point(lambda v: int(v * alpha)))
-        return frame
-
-    def step(self):
-        if not self.pieces:
-            return
-        now = time.perf_counter()
-        if self.hide_at and now > self.hide_at:
-            self.fade()
-        moving = self.fade_t0 is not None or any(p["t0"] is not None and now < p["t0"] + p["dur"] + 0.4
-                                                 for p in self.pieces)
-        if not moving and self.shown_static:
-            return
-        frame = self.render(now)
-        if frame is None:
-            return self.clear()
-        self.layer.show(frame, *self.origin)
-        self.shown_static = not moving

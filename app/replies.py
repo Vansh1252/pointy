@@ -75,7 +75,8 @@ def parse_reply(raw):
             text = json.loads(f'"{m.group(1)}"') if m else "That answer came back broken. Please ask again."
         return {"say": text[:400] or "I didn't get an answer. Try asking again.",
                 "details": text if len(text) > 400 else "", "steps": [], "act": parse_act(None),
-                "remember": [], "forget": [], "search": "", "sketch": None, "task": "", "draw": []}
+                "remember": [], "forget": [], "search": "", "sketch": None, "task": "", "draw": [], "watch": "",
+                "remind": None, "cancel_reminders": [], "clipboard": "", "translate": []}
     steps = []
     raw_steps = r.get("steps") if isinstance(r.get("steps"), list) else []
     if not raw_steps and r.get("point_x") is not None:  # older single-point format
@@ -105,7 +106,32 @@ def parse_reply(raw):
             "search": r["search"].strip()[:200] if isinstance(r.get("search"), str) else "",
             "sketch": parse_sketch(r.get("sketch")),
             "draw": parse_draw(r.get("draw")) if not parse_sketch(r.get("sketch")) else [],  # a diagram needs no doodles
-            "task": r["task"].strip()[:500] if isinstance(r.get("task"), str) else ""}
+            "task": r["task"].strip()[:500] if isinstance(r.get("task"), str) else "",
+            "watch": clean(r.get("watch"), 200),
+            "remind": parse_remind(r.get("remind")),
+            "cancel_reminders": [i for i in r.get("cancel_reminders") or [] if isinstance(i, int) and not isinstance(i, bool)],
+            "clipboard": r["clipboard"].strip()[:20000] if isinstance(r.get("clipboard"), str) else "",
+            "translate": parse_translate(r.get("translate"))}
+
+
+def parse_translate(items):
+    """Translations to lay over the screen: [{"box", "text"}], only ones with a real box and some text."""
+    out = []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and _box(item.get("bbox_2d")) and clean(item.get("text"), 600):
+            out.append({"box": _box(item["bbox_2d"]), "text": clean(item["text"], 600)})
+    return out[:prompts.MAX_TRANSLATE]
+
+
+def parse_remind(r):
+    """A reminder as {"minutes", "at", "text"}, or None if the model didn't set one."""
+    if not isinstance(r, dict):
+        return None
+    minutes = r.get("minutes") if isinstance(r.get("minutes"), (int, float)) and not isinstance(r.get("minutes"), bool) else 0
+    at = clean(r.get("at"), 5) if re.fullmatch(r"\d{1,2}:\d{2}", str(r.get("at") or "").strip()) else ""
+    if minutes <= 0 and not at:
+        return None
+    return {"minutes": float(minutes), "at": at, "text": clean(r.get("text"), 120) or "Time's up"}
 
 
 NUMBER = re.compile(r"(-?\d[\d,]*(?:\.\d+)?)")  # a number in text, e.g. "60%", "1,250", "9.5"
@@ -158,6 +184,41 @@ def parse_sketch(k):
     return {"kind": k["kind"], "title": title, "nodes": [], "edges": [], "bars": bars}
 
 
+# Small models fill in fields nobody asked for ("open YouTube" came back with a background task and a watch).
+# These only count when the user's own words ask for them. ponytail: word lists, widen them if real asks are missed.
+WATCH_WORDS = re.compile(r"\b(tell|let|notify|alert|ping|warn|remind|wake) me\b|\bwatch|\bkeep an eye|\bstop\b"
+                         r"|\bcancel|never ?mind|\bwhen (it|the|my|this)\b.*\b(done|finish|ready|complete|appear|come)", re.I)
+TASK_WORDS = re.compile(r"\breport|\bresearch|\bwrite|\bspreadsheet|\btable\b|\blist\b|\bcompar|\bin the background"
+                        r"|\bfind out|\bsummar|\bdocument|\bcsv\b|\bexcel\b|\bfile\b|\bsheet\b", re.I)
+
+
+REMIND_WORDS = re.compile(r"\bremind|\btimer\b|\balarm\b|\bwake me\b|\bcancel|\bin \d+ ?(min|hour|sec)", re.I)
+TRANSLATE_WORDS = re.compile(r"\btranslat|\bin (english|hindi|spanish|french|german|japanese|chinese|[a-z]+ish)\b|"
+                             r"\bwhat does (this|it|that) (say|mean)\b", re.I)
+CLIP_WORDS = re.compile(r"\bcop(y|ied)\b|\bclipboard|\bpaste", re.I)
+
+
+def only_what_was_asked(reply, question):
+    """Drop a watch, background task, reminder or clipboard text the question didn't ask for. Doing something
+    now ("act") rules out a watch, a task and a web lookup; a reminder rules out a watch."""
+    acting = (reply.get("act") or {}).get("action") in prompts.ACTIONS
+    if reply.get("remind") and not REMIND_WORDS.search(question):
+        reply["remind"] = None
+    if reply.get("cancel_reminders") and not REMIND_WORDS.search(question):
+        reply["cancel_reminders"] = []
+    if reply.get("clipboard") and not CLIP_WORDS.search(question):
+        reply["clipboard"] = ""
+    if reply.get("translate") and not TRANSLATE_WORDS.search(question):
+        reply["translate"] = []
+    if reply.get("watch") and (acting or reply.get("remind") or not WATCH_WORDS.search(question)):
+        reply["watch"] = ""
+    if reply.get("task") and (acting or not TASK_WORDS.search(question)):
+        reply["task"] = ""
+    if acting:  # "google best laptops" opens the search for them; Pointy doesn't also look it up itself first
+        reply["search"] = ""
+    return reply
+
+
 def parse_draw(items):
     """Freehand shapes, cleaned up. Areas are put in order; lines and arrows keep their direction."""
     shapes = []
@@ -187,11 +248,11 @@ def parse_act(a, allowed=prompts.ACTIONS):
 
 
 def describe(act):
-    what = {"click": "Click", "double_click": "Double-click", "right_click": "Right-click", "type": "Type",
+    what = {"open": "Open", "click": "Click", "double_click": "Double-click", "right_click": "Right-click", "type": "Type",
             "key": "Press", "scroll_down": "Scroll down", "scroll_up": "Scroll up"}.get(act["action"], act["action"])
     if act["action"] == "type":
         return f"{what} \"{act['text']}\"" + (f" into {act['label']}" if act["label"] else "")
-    if act["action"] == "key":
+    if act["action"] in ("key", "open"):
         return f"{what} {act['text']}"
     return f"{what} {act['label']}".strip()
 

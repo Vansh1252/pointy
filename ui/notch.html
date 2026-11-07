@@ -1,0 +1,138 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Pointy</title>
+<link rel="stylesheet" href="notch.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="mark" viewBox="0 0 16 19"><polygon points="8,1 15,17.2 8,14.2 1,17.2" fill="#f5b700" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></symbol>
+  <symbol id="i-send" viewBox="0 0 16 16"><path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.8v3.2H9.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5.5 3.8v8.4L12 8z" fill="currentColor"/></symbol>
+</svg>
+
+<div id="island">
+  <!-- collapsed: the pill -->
+  <button id="pill" type="button" aria-label="Open Pointy">
+    <svg class="mark"><use href="#mark"/></svg>
+    <span id="pill-status">Ready</span>
+    <canvas id="live" width="88" height="32"></canvas>
+    <span id="pill-hint"></span>
+  </button>
+
+  <!-- expanded: the panel -->
+  <div id="panel" inert>
+    <header>
+      <svg class="mark big"><use href="#mark"/></svg>
+      <h1>Pointy</h1>
+      <span id="status" class="status"><i></i><span>Ready</span></span>
+      <button id="close" class="icon" type="button" aria-label="Close"><svg><use href="#i-close"/></svg></button>
+    </header>
+    <nav id="tabs" role="tablist">
+      <span class="thumb"></span>
+      <button type="button" data-tab="chat" class="on">Chat</button>
+      <button type="button" data-tab="memory">Memory &amp; reminders</button>
+      <button type="button" data-tab="settings">Settings</button>
+    </nav>
+
+    <div id="pages">
+      <section id="chat" class="page on">
+        <div id="log">
+          <div id="welcome">
+            <p class="lead">Ask about anything on your screen.</p>
+            <ul class="keys">
+              <li><span class="combo" data-key="hotkey"></span><span>Hold and talk. Circle something with the mouse to ask about just that.</span></li>
+              <li><span class="combo" data-key="dictate_hotkey"></span><span>Hold to dictate into the app you're in.</span></li>
+              <li><span class="combo" data-key="explain"></span><span>Explains the text you've selected.</span></li>
+            </ul>
+            <div class="chips">
+              <button type="button">What am I looking at?</button>
+              <button type="button">Explain the error on my screen</button>
+              <button type="button">Remind me in 10 minutes to stretch</button>
+            </div>
+          </div>
+        </div>
+        <form id="composer" autocomplete="off">
+          <textarea id="ask" rows="1" placeholder="Ask Pointy…"></textarea>
+          <button id="send" class="accent icon" type="submit" aria-label="Ask"><svg><use href="#i-send"/></svg></button>
+        </form>
+        <footer class="foot"><span>Esc stops an answer.</span><button id="clear" type="button" class="link">Clear conversation</button></footer>
+      </section>
+
+      <section id="memory" class="page">
+        <div class="scroll">
+          <h2>Reminders</h2>
+          <div id="reminders" class="rows"></div>
+          <div class="h2row"><h2>What Pointy remembers about you</h2><button id="forget-all" type="button" class="link">Forget everything</button></div>
+          <p class="help">Say "remember that…" or "forget that…". Kept on this PC and sent to your model server with each question.</p>
+          <div id="memories" class="rows"></div>
+        </div>
+      </section>
+
+      <section id="settings" class="page">
+        <form id="form" class="scroll" autocomplete="off">
+          <h2>Fast mode</h2>
+          <div class="group">
+            <label class="toggle"><input type="checkbox" name="fast"><i></i><span>Answer with a fast online model <em>(about 2–4 s instead of 15–40 s)</em></span></label>
+            <div id="fast-fields"><div class="inner">
+              <label class="row"><span>Provider</span><select name="fast_provider"></select></label>
+              <label class="row"><span>Server URL</span><input name="fast_url" spellcheck="false"></label>
+              <label class="row"><span>Model</span><span class="with">
+                <input name="fast_model" list="fast-models" spellcheck="false">
+                <button id="fast-refresh" class="icon" type="button" aria-label="Load the server's models"><svg><use href="#i-refresh"/></svg></button></span></label>
+              <label class="row"><span>API key</span><input name="fast_key" type="password" placeholder="Paste the key from your provider"></label>
+              <p id="fast-privacy" class="help accent-text"></p>
+              <div class="row-actions"><button id="fast-test" type="button">Test fast model</button></div>
+            </div></div>
+          </div>
+
+          <h2>Main model</h2>
+          <div class="group">
+            <label class="row"><span>Provider</span><select name="provider"></select></label>
+            <label class="row"><span>Server URL</span><input name="url" spellcheck="false"></label>
+            <label class="row"><span>Model</span><span class="with">
+              <input name="model" list="models" spellcheck="false">
+              <button id="refresh-models" class="icon" type="button" aria-label="Load the server's models"><svg><use href="#i-refresh"/></svg></button></span></label>
+            <label class="row"><span>API key</span><input name="key" type="password" placeholder="Not needed for local servers"></label>
+            <p id="privacy" class="help accent-text"></p>
+            <div class="row-actions"><button id="test" type="button">Test connection</button></div>
+          </div>
+
+          <h2>Talking to Pointy</h2>
+          <div class="group">
+            <label class="row"><span>Ask (hold)</span><select name="hotkey"></select></label>
+            <label class="row"><span>Dictate (hold)</span><select name="dictate_hotkey"></select></label>
+            <label class="row"><span>Speech model</span><select name="whisper"></select></label>
+            <div class="row"><span>Microphone</span><div class="meter"><i id="meter"></i></div></div>
+            <label class="toggle"><input type="checkbox" name="follow_up"><i></i><span>After an answer, keep listening for a few seconds so you can just ask a follow-up</span></label>
+            <label class="toggle"><input type="checkbox" name="wake_word"><i></i><span>Start when I say "Hey Pointy" <em>(listens on this PC only)</em></span></label>
+          </div>
+
+          <h2>Voice</h2>
+          <div class="group">
+            <label class="row"><span>Voice</span><span class="with"><select name="voice"></select>
+              <button id="preview" class="icon" type="button" aria-label="Hear this voice"><svg><use href="#i-play"/></svg></button></span></label>
+            <label class="row"><span>Speed</span><input name="rate" type="range" step="1"></label>
+          </div>
+
+          <h2>Behaviour</h2>
+          <div class="group">
+            <label class="toggle"><input type="checkbox" name="buddy"><i></i><span>Show the buddy arrow all the time</span></label>
+            <label class="toggle"><input type="checkbox" name="confirm_actions"><i></i><span>Ask before each action when Pointy works for you</span></label>
+            <label class="toggle"><input type="checkbox" name="web_search"><i></i><span>Search the web when an answer needs it <em>(only the search words leave this PC)</em></span></label>
+          </div>
+          <datalist id="models"></datalist>
+          <datalist id="fast-models"></datalist>
+        </form>
+        <footer class="foot save"><span id="note"></span><button id="save" type="button" class="accent">Save</button></footer>
+      </section>
+    </div>
+  </div>
+</div>
+<script src="notch.js"></script>
+</body>
+</html>

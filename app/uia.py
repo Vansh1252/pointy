@@ -1,0 +1,108 @@
+"""Exact pointing: Windows UI Automation knows where every button, field and menu item really is. The model's
+box is a rough guess from a shrunk screenshot, so we look at what's actually under it and snap to that control."""
+import logging
+import re
+import threading
+
+from . import replies
+from . import win32
+
+log = logging.getLogger("pointy")
+# Control types worth pointing at (UIA_*ControlTypeId): buttons, fields, links, menu and list items, tabs...
+CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50029, 50031, 50036}
+TEXTLIKE = {50006, 50020, 50026}  # images, text and group labels: fine when their name matches
+_local = threading.local()
+
+
+def _automation():
+    """The UI Automation object for this thread (COM objects belong to the thread that made them)."""
+    if not hasattr(_local, "uia"):
+        import comtypes
+        import comtypes.client
+        try:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        except OSError:  # this thread already has COM (comtypes sets it up on the thread that imports it)
+            pass
+        _local.mod = comtypes.client.GetModule("UIAutomationCore.dll")
+        _local.uia = comtypes.client.CreateObject(_local.mod.CUIAutomation, interface=_local.mod.IUIAutomation)
+        _local.walker = _local.uia.ControlViewWalker
+    return _local.uia, _local.mod, _local.walker
+
+
+def controls_at(x, y, depth=3):
+    """The control under a screen point and a few of its parents: [(rect, name, control type)], innermost first."""
+    uia, mod, walker = _automation()
+    el = uia.ElementFromPoint(mod.tagPOINT(int(x), int(y)))
+    out = []
+    for _ in range(depth):
+        if not el or el.CurrentProcessId in win32.OWN_PIDS:
+            break
+        r = el.CurrentBoundingRectangle
+        out.append(((r.left, r.top, r.right, r.bottom), el.CurrentName or "", el.CurrentControlType))
+        el = walker.GetParentElement(el)
+    return out
+
+
+def _words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 1 and w not in ("the", "button", "icon", "menu")}
+
+
+def _overlap(a, b):
+    """How much of the smaller box lies inside the other (0-1)."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return w * h / max(smaller, 1)
+
+
+def score(guess, label, rect, name, ctype):
+    """How likely this control is the one the model meant (0 = not at all)."""
+    w, h = rect[2] - rect[0], rect[3] - rect[1]
+    gw, gh = guess[2] - guess[0], guess[3] - guess[1]
+    if w < 6 or h < 6 or w * h > max(9 * gw * gh, 120 * 120 * 4):  # a whole window or panel is no answer
+        return 0.0
+    wanted, have = _words(label), _words(name)
+    named = len(wanted & have) / len(wanted) if wanted else 0.0
+    if ctype not in CLICKABLE and not (ctype in TEXTLIKE and named):
+        return 0.0
+    near = _overlap(guess, rect)
+    cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+    gx, gy = (guess[0] + guess[2]) / 2, (guess[1] + guess[3]) / 2
+    distance = (abs(cx - gx) + abs(cy - gy)) / max(gw + gh, 40)
+    return 2.0 * named + 1.0 * near + 0.3 * (ctype in CLICKABLE) - 0.4 * distance
+
+
+def locate(box, geom, label=""):
+    """Where a model's 0-1000 box really is on screen (desktop px), snapped to the control there; None without a box."""
+    return snap(replies.to_rect(box, geom), label) if box else None
+
+
+def snap(guess, label="", probe=None):
+    """The real control's box for the model's guess, or the guess itself when nothing fits well.
+    Looks at a grid of points over the guess (a bit wider when a name is given, since that can confirm it)."""
+    probe = probe or controls_at
+    x1, y1, x2, y2 = guess
+    w, h = x2 - x1, y2 - y1
+    grow = 0.6 if label else 0.15
+    xs = [x1 - w * grow + (w * (1 + 2 * grow)) * i / 4 for i in range(5)]
+    ys = [y1 - h * grow + (h * (1 + 2 * grow)) * i / 2 for i in range(3)]
+    points = [((x1 + x2) / 2, (y1 + y2) / 2)] + [(x, y) for y in ys for x in xs]
+    best, best_score, seen = None, 0.9, set()
+    try:
+        for x, y in points:
+            for rect, name, ctype in probe(x, y):
+                if rect in seen:
+                    continue
+                seen.add(rect)
+                s = score(guess, label, rect, name, ctype)
+                if s > best_score:
+                    best, best_score = (rect, name), s
+    except Exception:
+        log.exception("UI Automation lookup failed; using the model's box")
+        return guess
+    if best is None:
+        return guess
+    log.info("snapped %r to the %r control at %s", label, best[1], best[0])
+    return tuple(float(v) for v in best[0])

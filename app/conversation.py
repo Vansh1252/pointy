@@ -16,15 +16,21 @@ from . import hands
 from . import llm
 from . import memory
 from . import mouth
+from . import pagetext
 from . import prompts
+from . import reminders
 from . import replies
 from . import tasks
+from . import teach
+from . import uia
 from . import web
 from . import win32
 from .config import cfg
 
 log = logging.getLogger("pointy")
 MAX_ACTIONS = 12  # per task, so a confused model can't click around forever
+WATCH_EVERY, WATCH_FOR = 8.0, 2 * 3600  # watch mode: seconds between looks, and when to give up
+watching = bus.watching
 early = {"text": None, "handle": None}  # the spoken line, if speaking already started while streaming
 
 
@@ -88,14 +94,15 @@ def act_loop(task, reply, geom):
         if done and replies.describe(act) == done[-1]:  # same action again: the last one changed nothing
             ending = f"I already did \"{done[-1]}\" and nothing changed, so I stopped there."
             break
-        rect = replies.to_rect(act["box"], geom) if act["box"] else None
+        rect = uia.locate(act["box"], geom, act["label"])
         if act["action"] in prompts.POINTER_ACTIONS and rect is None:
             ending = f"I can't see where to {replies.describe(act).lower()}."
             break
         bus.ui.put(("act_preview", (act, rect, cfg["confirm_actions"])))
         if act["say"]:
             mouth.speak(act["say"])
-        if not wait_for_go(win32.cursor_pos()):
+        # Opening a site or app changes nothing that matters, so it doesn't wait for Enter like a click does.
+        if act["action"] != "open" and not wait_for_go(win32.cursor_pos()):
             ending = "Stopped."
             break
         bus.ui.put(("act_clear", None))
@@ -139,13 +146,13 @@ def run_cancellable(fn):
     return box["ok"]
 
 
-def answer(text, region=None):
+def answer(text, region=None, extra=""):
     bus.ui.put(("log", ("You", text)))
     bus.ui.put(("state", "thinking"))
     if region:
         log.info("asked about a circled area %s", tuple(round(v) for v in region))
     early["text"] = early["handle"] = None
-    result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, on_say=say_early))
+    result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra, on_say=say_early))
     if result is None:
         bus.ui.put(("state", bus.rest_state()))
         return
@@ -168,7 +175,7 @@ def answer(text, region=None):
             bus.ui.put(("state", "thinking"))
             note = found["note"] + "\n" + "(You already searched; set \"search\" to \"\" now.)"
             early["text"] = early["handle"] = None
-            result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=note, reuse_page=True,
+            result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra + note, reuse_page=True,
                                                        on_say=say_early))
             if result is None:
                 bus.ui.put(("state", bus.rest_state()))
@@ -184,12 +191,18 @@ def answer(text, region=None):
             bus.ui.put(("memory", (added, removed)))
     bus.history.extend([{"role": "user", "content": text}, {"role": "assistant", "content": replies.answer_text(reply)}])
     del bus.history[:-12]  # ponytail: last 6 exchanges, text only; add summaries if you want long memory
+    replies.only_what_was_asked(reply, text)
+    if reply.get("watch"):
+        watch(reply["watch"])
+    reminders_and_clipboard(reply)
     if reply.get("task"):
         bus.task_jobs.put(reply["task"])
         if bus.task_running.is_set():
             bus.ui.put(("notice_quiet", "Another background task is running; this one starts when it's done."))
     if (reply.get("act") or {}).get("action") in prompts.ACTIONS:
         act_loop(text, reply, geom)
+    elif teach.wants(text, reply):
+        teach.run(text, reply, geom, say_once)
     else:
         present(reply, geom)
 
@@ -224,6 +237,8 @@ def present(reply, geom):
     """Speak the intro, then show and speak each step in turn. The UI thread does the drawing."""
     steps = reply["steps"]
     bus.ui.put(("answer", reply))
+    if reply.get("translate"):  # laid over the original text, until Esc or the next question
+        bus.ui.put(("translate", [(replies.to_rect(t["box"], geom), t["text"]) for t in reply["translate"]]))
     sk = reply.get("sketch")
     if sk and sk["kind"] == "picture":
         sk = picture(sk, reply["say"])  # speaks the intro while the drawing is made
@@ -255,13 +270,56 @@ def present(reply, geom):
     for i, st in enumerate(steps):
         if bus.cancel.is_set():
             return
-        rect = replies.to_rect(st["box"], geom) if st["box"] else None
+        rect = uia.locate(st["box"], geom, st["label"]) if st["mark"] != "none" else None
         bus.ui.put(("step", (i, len(steps), st, rect)))
         say_once(st["say"])
         if not st["say"]:
             time.sleep(1.2)  # give a silent mark a moment on screen
     if not bus.cancel.is_set():
         bus.ui.put(("done", None))
+
+
+def reminders_and_clipboard(reply):
+    """Set or cancel reminders, and put finished text on the clipboard, as the answer asks."""
+    r = reply.get("remind")
+    if r:
+        due = reminders.when(r["minutes"], r["at"])
+        if due:
+            reminders.add(r["text"], due)
+            bus.ui.put(("notice_quiet", f"Reminder set for {reminders.clock(due)}: {r['text']}"))
+    if reply.get("cancel_reminders"):
+        for gone in reminders.cancel(reply["cancel_reminders"]):
+            bus.ui.put(("notice_quiet", f"Cancelled the reminder: {gone['text']}"))
+    if reply.get("clipboard"):
+        win32.set_clipboard_text(reply["clipboard"])
+        bus.ui.put(("notice_quiet", f"Copied to your clipboard ({len(reply['clipboard'])} characters). Paste it with Ctrl+V."))
+
+
+NOTHING_HEARD = ("I didn't hear anything. Speak while you hold the keys, and check the microphone meter "
+                 "in Settings moves when you talk.")
+NOT_UNDERSTOOD = "I heard you but couldn't make out the words. Try again a little closer to the microphone."
+
+
+NOISE = {"thank you", "thanks for watching", "thank you for watching", "you", "bye", "okay", "ok", "hmm", "so"}
+
+
+def is_follow_up(text):
+    """Whether what was heard right after an answer is a real follow-up, not the room: Whisper turns noise into
+    "Thank you." and the like, and a real question has at least two words."""
+    t = text.lower().strip(" .!?,")
+    return len(t.split()) >= 2 and t not in NOISE
+
+
+def explain_selection():
+    """The explain key: copy what's selected and explain it, no talking needed."""
+    bus.ui.put(("state", "thinking"))
+    text = pagetext.read_selection()
+    if not text:
+        bus.ui.put(("state", bus.rest_state()))
+        bus.ui.put(("notice", "Select some text first, then press Ctrl + Shift + Space."))
+        return
+    # The question stays plain (no page words), so Pointy doesn't also select-all and read the whole page.
+    answer("What does the selected text mean?", extra=prompts.SELECTION_NOTE.format(text=text[:8000]))
 
 
 def worker():
@@ -276,27 +334,86 @@ def worker():
                 bus.history.clear()
                 continue
             bus.cancel.clear()
-            text, region = data, None
+            if kind == "explain":
+                explain_selection()
+                continue
+            text, region, quiet = data, None, False
             if kind in ("voice", "dictate"):
                 if isinstance(data, dict):
-                    data, region = data["audio"], data.get("region")
+                    data, region, quiet = data["audio"], data.get("region"), data.get("quiet", False)
                 bus.ui.put(("state", "thinking"))
                 audio = np.concatenate(data).flatten()
                 t = time.perf_counter()
                 text = ears.transcribe(audio)
-                log.info("heard %.1fs of audio in %.1fs (%s, %s): %r", len(audio) / ears.RATE,
+                n = ears.RATE // 10
+                blocks = audio[:len(audio) // n * n].reshape(-1, n)  # 0.1 s pieces: how loud the loudest moment was
+                loudest = float(np.sqrt((blocks ** 2).mean(axis=1)).max()) if len(blocks) else 0.0
+                log.info("heard %.1fs of audio (loudest %.3f) in %.1fs (%s, %s): %r", len(audio) / ears.RATE, loudest,
                          time.perf_counter() - t, cfg["whisper"], kind, text)
+                if quiet and not is_follow_up(text):  # noise in the room after an answer: not a question
+                    text = ""
                 if not text or bus.cancel.is_set():
                     bus.ui.put(("state", bus.rest_state()))
+                    if not text and not bus.cancel.is_set() and not quiet:  # say so, instead of quietly going back to Ready
+                        bus.ui.put(("notice", NOTHING_HEARD if loudest < 0.02 else NOT_UNDERSTOOD))
                     continue
                 bus.ui.put(("heard", text))
                 if kind == "dictate":
                     bus.ui.put(("type", text))
                     continue
             answer(text, region)
+            if kind == "voice" and cfg["follow_up"] and not bus.cancel.is_set():
+                bus.follow_up["armed"] = True  # listen for a follow-up once the answer has been spoken
         except Exception as e:
             log.exception("question failed")
             bus.ui.put(("reply", (str(e) if isinstance(e, RuntimeError) else f"Something went wrong: {e}", None, None)))
+
+
+def watch(until):
+    """Start watching the screen for `until` ("stop" stops). One watch at a time: a new one replaces the old."""
+    watching["stop"].set()
+    if until.lower().strip(" .!") == "stop":
+        if watching["until"]:
+            bus.ui.put(("notice_quiet", f"Stopped watching for: {watching['until']}"))
+        watching["until"] = ""
+        return
+    stop = threading.Event()
+    watching.update(until=until, stop=stop)
+    bus.ui.put(("notice_quiet", f"Watching for: {until} (say \"stop watching\" to stop)"))
+    threading.Thread(target=watch_loop, args=(until, stop), daemon=True, name="watch").start()
+
+
+def watch_loop(until, stop):
+    """Look at the screen every few seconds until it shows `until`, then say so.
+    ponytail: each look is a full model call; a cheap "has the screen changed?" check first would save calls."""
+    t0, misses = time.monotonic(), 0
+    while not stop.wait(WATCH_EVERY):
+        if time.monotonic() - t0 > WATCH_FOR:
+            bus.ui.put(("notice", f"I stopped watching for \"{until}\" after 2 hours."))
+            break
+        if bus.paused.is_set():
+            continue
+        try:
+            happened, say = brain.check_watch(until)
+            misses = 0
+        except Exception as e:
+            misses += 1
+            log.warning("watch check failed: %s", e)
+            if misses >= 5:
+                bus.ui.put(("notice", f"I stopped watching for \"{until}\": I can't reach the model ({e})."))
+                break
+            continue
+        if stop.is_set():
+            return
+        if happened:
+            say = say or f"It's happened: {until}"
+            log.info("watched-for thing happened: %r", until)
+            mouth.speak(say)
+            bus.ui.put(("notice", say))
+            bus.jobs.put(("note", f"(While watching for \"{until}\", Pointy saw it happen and told the user: {say})"))
+            break
+    if watching["stop"] is stop:
+        watching["until"] = ""
 
 
 def task_worker():
@@ -309,8 +426,10 @@ def task_worker():
             folder = tasks.task_folder(config.TASKS_ROOT, job)
             log.info("background task started in %s: %r", folder, job)
             bus.ui.put(("task_start", (job, str(folder))))
-            result = tasks.run_task(job, folder, llm.chat, web.web_search, web.page_text_from, replies.repair_json,
-                                    lambda line: bus.ui.put(("task_progress", line)), bus.task_stop, cfg["model"])
+            s = brain.settings()
+            result = tasks.run_task(job, folder, lambda body: llm.chat(body, s), web.web_search, web.page_text_from,
+                                    replies.repair_json, lambda line: bus.ui.put(("task_progress", line)), bus.task_stop,
+                                    s["model"])
         except Exception as e:
             log.exception("background task failed")
             result = {"ok": False, "summary": f"The task stopped with an error: {e}",

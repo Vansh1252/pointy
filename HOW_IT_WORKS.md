@@ -7,12 +7,16 @@ This file explains how the code is put together, so you can find your way around
 ## Running it
 
 ```
-.venv\Scripts\pythonw pointy.py      # normal start, no console
-.venv\Scripts\python pointy.py       # same, with the log in the console
-.venv\Scripts\python test_pointy.py  # 60 checks, no real model, microphone or screen needed
+py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
+cd ui; npm start                     # the same thing, started from the Electron side
+.venv\Scripts\python test_pointy.py  # 77 checks, no real model, microphone or screen needed
 ```
 
-`pointy.py` is a six-line launcher. All the code is in the `app/` package, and the entry point is `app/main.py`.
+Pointy is two processes:
+- **The windows** are an Electron app in `ui/`: the notch, the see-through overlay with the buddy, its bubble and the drawings, and the tray icon. Everything you see, and every animation, is HTML, CSS and SVG.
+- **The engine** is the Python package `app/`: voice, hotkeys, screenshots, the model and everything Pointy does. Electron starts it (`pointy.py --backend`) and talks to it over its stdin and stdout, one JSON message per line. When the windows close, the engine sees its stdin end and quits.
+
+`pointy.py` without `--backend` just starts Electron, so the usual command still works.
 
 Pointy needs a vision model behind an OpenAI-style API, either local (Ollama, LM Studio, llama.cpp, vLLM) or online (OpenAI, OpenRouter, Groq, Gemini). In practice that means a GPU machine or a Mac: a laptop CPU is too slow (see "Known limits").
 
@@ -26,20 +30,21 @@ Each module has one job. The groups below follow the path a question takes.
 |---|---|
 | `config.py` | Defaults, checking settings when they're loaded, saving, API keys (kept in Windows Credential Manager), logging, and app paths. The settings dict `cfg` lives here. |
 | `bus.py` | What the threads share: the `ui` queue, the `jobs` and `task_jobs` queues, the conversation `history`, and the `cancel` / `paused` events. |
-| `win32.py` | Every direct Windows API call: DPI awareness, the clipboard, process names, the cursor, fullscreen detection, and the lock that keeps Pointy to one copy. |
+| `win32.py` | Every direct Windows API call: DPI awareness, the clipboard, process names, the cursor and fullscreen detection. `OWN_PIDS` says which windows are Pointy's own (Electron's process id arrives in `POINTY_UI_PID`). |
 | `memory.py` | Lasting facts about the user, stored in `memory.json` and added to every request. |
 
 **Seeing, thinking and answering**
 
 | Module | Job |
 |---|---|
-| `screen.py` | Screenshots of the main monitor, and turning a mouse loop into a "circled" area. |
+| `screen.py` | Screenshots of the monitor the mouse is on (`monitor_at`), turning a mouse loop into a "circled" area, and `same_screen` (has anything really changed?). |
 | `pagetext.py` | Reads the full text of the window you're in (select all, copy, then your clipboard is put back). Only in allowlisted apps. |
 | `web.py` | Keyless web search (DuckDuckGo's HTML page) and readable text from web pages. |
 | `prompts.py` | What the model is told, and the JSON shapes it must answer in. Text only, no logic. |
 | `llm.py` | Talking to model servers: Ollama's own API (bigger context, keep-alive) or any OpenAI-style server, with streaming, retries and readable errors. |
-| `brain.py` | Builds a request (screenshot, page text, search results, memories), trims it when a server's context is too small, and warms the server up. |
+| `brain.py` | Builds a request (screenshot, page text, search results, memories), trims it when a server's context is too small, and warms the server up. `settings()` picks the server: the Fast mode one when it's on, else the main one. |
 | `replies.py` | Turns model output into clean data: repairs cut-off JSON, checks steps, actions and sketches, and formats answers as text. |
+| `uia.py` | Exact pointing. Asks Windows UI Automation which control is under the model's rough box (a grid of points over it) and snaps to the best one: its name matches the step's label, it's clickable, it overlaps the guess. `locate(box, geom, label)` is what steps, actions and teach mode use. |
 
 **Hearing, speaking and acting**
 
@@ -50,21 +55,26 @@ Each module has one job. The groups below follow the path a question takes.
 | `hotkeys.py` | Global keys: hold Ctrl + Shift to ask, Ctrl + Alt to dictate, Esc, and Enter/Esc to approve actions. |
 | `hands.py` | Clicks, typing, key presses and scrolling for "act for you", and pasting dictation. |
 | `conversation.py` | The worker thread: turns a question into an answer and presents it, runs act-for-you, and runs background tasks. |
+| `teach.py` | Teach mode for "how do I…?": shows one step, waits for the user to do it (a click on the target, typing then Enter or a pause, or the screen changing), then asks the model for the next step on a fresh screenshot (`brain.ask_next` with `prompts.TEACH_SYSTEM`). |
 | `tasks.py` | The background-task agent. It has no Pointy imports: the functions it may use are passed in. |
 
 **On screen**
 
 | Module | Job |
 |---|---|
-| `main.py` | Starts everything, routes events from the `ui` queue to the windows, and runs the frame loop (about 60 times a second). |
-| `notch.py` | The status pill at the top centre, which expands into Chat, Memory and Settings. |
-| `theme.py` | The notch's colours, fonts and status labels. |
-| `trayicon.py` | The tray icon and its menu. |
-| `style.py` | The overlay's look and shared drawing helpers: palette, fonts, DPI scaling, easing, `card()`, `draw_strokes()`. |
-| `layered.py` | A click-through, always-on-top window that shows an image with see-through pixels. Everything drawn over your screen uses it. |
-| `buddy.py` | The marigold arrow and its speech bubbles. |
-| `marks.py` | Hand-drawn circles, boxes, underlines and arrows around things on screen. |
-| `sketches.py` | Diagrams, charts and pictures drawn on a card (flow, timeline, mind map, bar, pie, line, picture), and freehand shapes and handwritten notes drawn straight on the screen. |
+| `main.py` | The bridge to the windows. Starts everything, turns each `bus.ui` event into messages for Electron (`send`), carries out commands from it (`command`), and runs a loop that records the mouse path while you ask, reports the mic level, and checks for fullscreen apps. |
+| `style.py` | Palette, fonts and DPI scaling that drawing layouts are measured with. |
+| `marks.py` | The strokes of hand-drawn circles, boxes, underlines and arrows around things on screen. |
+| `sketches.py` | Layouts for diagrams, charts and pictures on a card (flow, timeline, mind map, bar, pie, line, picture), and for freehand shapes and handwritten notes drawn straight on the screen. Python works out where every stroke and label goes; the overlay animates them. |
+
+**The windows (`ui/`, Electron)**
+
+| File | Job |
+|---|---|
+| `main.js` | Starts the engine and passes messages both ways. Makes the two windows and the tray icon, feeds the overlay the mouse position, hides the notch over fullscreen apps, and keeps Pointy to one copy. |
+| `preload.js` | The only bridge from the pages: `pointy.on`, `pointy.send` (to the engine) and `pointy.ui` (to `main.js`). |
+| `notch.html/.css/.js` | The pill at the top centre and the panel it morphs into: Chat, Memory & reminders, Settings. |
+| `overlay.html/.css/.js` | A click-through layer over each monitor (one window per monitor, all drawing the same scene in desktop coordinates, each showing its own part): the buddy arrow (spring-follows the mouse, flies in arcs), its speech bubble (words fade in at speaking speed), marks drawn with a pen, the user's circle while asking, the diagram card and freehand drawings. |
 
 Two conventions keep the modules apart:
 - **Import modules, not names:** write `from . import brain`, then call `brain.ask(...)`. Tests can then swap in a fake `brain.ask`, and it's always obvious where a function lives. The one exception is `cfg`, imported directly because it's never replaced, only updated.
@@ -76,14 +86,17 @@ Pointy runs several threads, and only one of them may touch the windows:
 
 | Thread | What runs on it |
 |---|---|
-| **Main (UI)** | Tk, the notch, the buddy, marks and sketches. `main.py` reads the `ui` queue each frame and does what the messages say. |
+| **Main (bridge)** | `main.run`: reads the `ui` queue and sends each event to Electron as JSON; about 60 times a second it also records the mouse path while you ask and reports the mic level. |
+| **Commands** (`main.read_commands`) | Reads commands from Electron (a typed question, Save settings, Forget, Cancel a reminder...). |
 | **Worker** (`conversation.worker`) | One question at a time, taken from `jobs`. Only this thread changes `history`. |
 | **Tasks** (`conversation.task_worker`) | One background task at a time, taken from `task_jobs`, so a long job never blocks your questions. |
 | **Keyboard hook** (pynput) | Hotkeys. It only sets flags and puts messages on queues. |
 | **Audio** (PortAudio) | Adds microphone chunks to `ears.mic` while you hold a key. |
+| **Wake word and follow-ups** (`hotkeys.wake_word`) | Waits for speech, checks it for "Pointy", then records until you go quiet. Right after a spoken answer (`bus.follow_up`) it needs no name: any real speech in the next 6 s starts a recording. A follow-up that turns out to be noise is dropped without a word (`conversation.is_follow_up`). |
+| **Watch** (`conversation.watch_loop`) | While watch mode is on: a look at the screen every few seconds. |
 | **Short-lived helpers** | The model request (so Esc can abandon it), the warm-up, the voice list, and the speech engine's reader. |
 
-The rule that keeps this safe: **other threads never touch a window. They put a message like `("answer", reply)` on `bus.ui`, and the UI thread acts on it.**
+The rule that keeps this simple: **only the bridge talks to the windows. Other threads put a message like `("answer", reply)` on `bus.ui`, and `main.handle` turns it into messages for Electron.**
 
 ## What happens when you ask a question
 
@@ -122,7 +135,9 @@ The model must answer with one JSON object. The exact shape is `prompts.SCHEMA`.
   "remember": ["User's name is Vansh."],
   "forget": [],
   "search": "",
-  "task": ""
+  "task": "",
+  "draw": [],
+  "watch": ""
 }
 ```
 
@@ -130,10 +145,12 @@ What each field does:
 - **`say`** is spoken. **`details`** is written in the chat; when it's long, the pill says "Full answer ready: click to read". The notch never opens by itself.
 - **`steps`** mark things already on screen. `bbox_2d` is on a 0–1000 scale of the screenshot (the scale Qwen-VL models are trained on), and `replies.to_rect` turns it into screen pixels.
 - **`act`** is the first click, typing, key press or scroll when you ask Pointy to *do* something.
-- **`sketch`** draws something new: a `flow` (2–6 boxes) or `bars` (2–8 numbers).
+- **`sketch`** draws something new on a card: a flow, timeline or mind map, a bar, pie or line chart, or a picture.
+- **`draw`** draws shapes and handwritten notes straight on the screen.
 - **`remember` / `forget`** change the memory.
 - **`search`** asks for a web search.
 - **`task`** hands a bigger job to the background worker.
+- **`watch`** starts watch mode ("stop" ends it).
 
 Small models make mistakes, so `replies.parse_reply` is forgiving:
 - It finds JSON wrapped in other text.
@@ -168,6 +185,28 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - Whisper is given a list of Pointy's own words (`HOTWORDS`), so "draw", "circle", "diagram" and the rest are less likely to be misheard.
 - While you hold the key, `ears.live_preview` re-transcribes what you've said so far about once a second with the small `tiny.en` model, and the bubble shows it. After you let go, the bubble shows the final "Heard" text until the answer replaces it.
 
+**"Hey Pointy"** (`ears.wake_check`, `hotkeys.wake_word`)
+- The microphone keeps the last 4 s of sound, split into 0.1 s chunks marked loud or quiet against the background noise.
+- When a burst of speech ends (or has gone on for 2.5 s), `tiny.en` transcribes it and looks for "Pointy" (or a near spelling like "Pointie"). Silence costs nothing; each check is about 1 s of CPU.
+- On a match, recording starts with those words already in it, so "Hey Pointy, what's this?" in one breath works. It stops after 1.3 s of quiet, and from there it's the same as letting go of the keys (`hotkeys.finish_listening`).
+- It doesn't listen while Pointy is speaking, recording, or paused.
+
+**Faster follow-ups** (`brain.follow_up`)
+- After each answer, `brain.last_turn` keeps the messages that were sent, the model's raw answer, and the screenshot.
+- The next question continues that request (same messages, then the answer, then the new question, with no new image) when the screen looks the same (`screen.same_screen`: a ticking clock doesn't count, a scrolled page does), it's within 5 minutes, and nothing else came in between.
+- Because the request starts exactly like the last one, Ollama reuses its cache of the screenshot instead of processing the image again.
+
+**Watch mode** (the `watch` field, `conversation.watch`, `brain.check_watch`)
+- The model turns "tell me when the download finishes" into one sentence that a screenshot can confirm ("The download in Chrome has finished."). A watch loop asks the model "has it happened?" with a fresh screenshot every 8 s (each look takes about 7 s on the 8B model).
+- While a watch is running, the instructions say what it is, so "stop watching" or "never mind" comes back as `"watch": "stop"`.
+- One watch at a time, it stops after 2 hours, and it gives up after 5 failed looks in a row.
+
+**Explain, reminders and the clipboard**
+- Ctrl + Shift + Space is caught in `hotkeys.key_filter` (the Space never reaches your app). Once Ctrl and Shift are let go, `pagetext.read_selection` copies the selection (Ctrl + Shift + C in terminals) and puts your clipboard back, and the text goes to the model with `prompts.SELECTION_NOTE`.
+- `reminders.py` keeps reminders in `reminders.json` and a thread announces them when due. The model gets the current time with each question (for "at 6 pm") and the list of pending reminders (to cancel one).
+- The clipboard goes along only when the question mentions copying, the clipboard or pasting; the model's `clipboard` text is put back on it.
+- `replies.only_what_was_asked` drops a watch, task, reminder or clipboard text the question didn't ask for, because small models fill in fields nobody asked for.
+
 **Natural voice** (`mouth.py`)
 - `NaturalSpeaker` loads a Piper voice (downloaded once into `%APPDATA%\Pointy\voices`), turns each sentence into audio, and plays it as soon as it's ready. Once warmed up, the voice starts about 0.2–0.4 s after the answer arrives, even on a laptop CPU.
 - `Voices` picks the engine from the voice id (`natural:...` or a Windows voice name) and makes sure two voices never speak at once.
@@ -198,11 +237,11 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - **Streaming:** the spoken line is spoken as soon as it's written. With the 8B model, the voice could start at 14 s instead of 27 s.
 - **Warm-up and KV cache:** `brain.prewarm` sends a tiny request with the same instructions when you start talking. The server loads the model and caches the start of the prompt (its KV cache), so the real question only has to process the new parts. A cold model went from 17.2 s to 11.0 s.
 - **Context size:** for Ollama, every request asks for a 16,384-token context and a 30-minute keep-alive. Pointy always asks for the same size, so the server only reloads the model once. For servers with a smaller context, `brain.ask` trims page or search text and retries once.
-- **Idle drawing:** when nothing is moving, the buddy redraws about 10 times a second instead of 60, which puts idle CPU at about 4% of one core.
+- **Drawing on the GPU:** the overlay moves the buddy and bubble with CSS transforms, so Chromium's compositor does the work and Python draws nothing.
 
 ## Safety rules
 
-- Pointy's own windows are left out of screenshots (`WDA_EXCLUDEFROMCAPTURE`), so the model never sees the buddy or the notch, and never clicks them.
+- Pointy's own windows are left out of screenshots (Electron's `setContentProtection`, which is `WDA_EXCLUDEFROMCAPTURE`), so the model never sees the buddy or the notch, and never clicks them.
 - Every action needs Enter by default. Auto mode stops when the mouse moves.
 - Page reading only runs in allowlisted apps, and only when the right window is in front.
 - Background tasks can only search, read web pages, and write inside their own folder.
@@ -214,6 +253,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 |---|---|
 | `%APPDATA%\Pointy\config.json` | Settings (written atomically: to a temp file, then renamed) |
 | `%APPDATA%\Pointy\memory.json` | Memories |
+| `%APPDATA%\Pointy\reminders.json` | Pending reminders |
 | `%APPDATA%\Pointy\pointy.log` | The log: what was heard, answers, timings and errors. Check here first when something goes wrong. |
 | `Documents\Pointy\Tasks\` | Files written by background tasks |
 | Windows Credential Manager, "Pointy" | API keys, one per server URL |
@@ -222,18 +262,20 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 1. **Model output:** if the model needs to return something new, add the field to `prompts.SYSTEM` and `prompts.SCHEMA`, then clean it up in `replies.parse_reply` (`replies.clean` handles strings).
 2. **Running it:** do the work in `conversation.py` (or a new module that `conversation` calls). Anything long-running goes on its own thread or through a queue, never on the UI thread.
-3. **Showing it:** put a message on `bus.ui` and handle it in the `handle()` function inside `main.main()`. If it's a new kind of thing drawn on screen, build it on `layered.LayeredWindow` and the `style` helpers.
+3. **Showing it:** put a message on `bus.ui`, turn it into a `send(...)` in `main.handle`, and handle that message in `ui/notch.js` (panel) or `ui/overlay.js` (on screen). Coordinates go to the UI in DIPs (screen pixels divided by the DPI scale); `main.dip` does that.
 4. **Testing it:** add a test to `test_pointy.py` with a fake model (patch `brain.ask` or `llm.chat`), then run the whole file.
 
 ## Tests
 
-`test_pointy.py` holds 60 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 77 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,
 - the act-for-you loop, memory, circle detection, page-reading safety and the clipboard,
 - search parsing, context trimming, sketch layout, streaming, the background agent and its folder sandbox,
-- fullscreen detection.
+- fullscreen detection, and every engine event turned into JSON for the windows,
+- Fast mode routing, snapping to real controls, and teach mode waiting for each step,
+- screen translations, and follow-up listening ignoring room noise.
 
 Run the tests after every change. `pyflakes app/` catches unused imports and names that don't exist.
 
@@ -242,5 +284,5 @@ Run the tests after every change. `pyflakes app/` catches unused imports and nam
 - **A laptop CPU is too slow.** With all its features, Pointy's instructions are about 1,400 tokens plus a screenshot. On a 4-core CPU, even a 2B model doesn't answer within the 5-minute limit. Use a GPU machine (over your network or a tunnel), a Mac, or an online model.
 - **After reading a page, it stays highlighted** until you click. A browser extension would avoid both the highlight and the key presses.
 - **Some pages can't be read:** pages that need JavaScript to show their content, and the odd DuckDuckGo captcha.
-- **Main monitor only.**
-- **Windows 11 for rounded corners;** on Windows 10 the notch's corners are square.
+- **Monitors should share one display scale** (all 100%, or all 125%...). With different scales, drawings on the other monitors land off target.
+- **Needs Node.js** to start the windows (Electron).

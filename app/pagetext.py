@@ -1,6 +1,5 @@
 """Reading the whole page the user is looking at (select-all + copy in allowlisted apps)."""
 import logging
-import os
 import time
 
 from pynput import keyboard
@@ -28,7 +27,7 @@ target_window = [None]  # the last window the user worked in that isn't Pointy
 
 def note_foreground():
     h = win32.user32.GetForegroundWindow()
-    if h and win32.window_pid(h) != os.getpid():
+    if h and win32.window_pid(h) not in win32.OWN_PIDS:
         target_window[0] = h
 
 
@@ -48,25 +47,54 @@ def read_page():
     if win32.user32.GetForegroundWindow() != hwnd:  # never send keys to a window we didn't mean
         log.info("not reading the page: couldn't bring %s to the front", app)
         return None
-    old = win32.clipboard_text()
-    seq = win32.user32.GetClipboardSequenceNumber()
-    kb = keyboard.Controller()
-    with kb.pressed(keyboard.Key.ctrl):
-        kb.press("a"); kb.release("a")
-        time.sleep(0.05)
-        kb.press("c"); kb.release("c")
-    deadline = time.monotonic() + 1.5
-    while win32.user32.GetClipboardSequenceNumber() == seq and time.monotonic() < deadline:
-        time.sleep(0.03)
-    text = win32.clipboard_text() if win32.user32.GetClipboardSequenceNumber() != seq else None
-    if old is not None:
-        win32.set_clipboard_text(old)
+    text = _copy(select_all=True)
     if not text or len(text.strip()) < 200:  # a text box or the address bar was focused, not the page
         log.info("page copy from %s gave %d chars; using the screenshot only", app, len(text or ""))
         return None
     text = "\n".join(line.rstrip() for line in text.strip().splitlines() if line.strip())
     log.info("read the page from %s: %d chars", app, len(text))
     return text
+
+
+def _copy(select_all=False, shift=False):
+    """Copy from the focused window (optionally Ctrl+A first) and return the text, putting the user's
+    clipboard back afterwards. None if nothing was copied within 1.5 s."""
+    old = win32.clipboard_text()
+    seq = win32.user32.GetClipboardSequenceNumber()
+    kb = keyboard.Controller()
+    with kb.pressed(keyboard.Key.ctrl):
+        if select_all:
+            kb.press("a"); kb.release("a")
+            time.sleep(0.05)
+        if shift:
+            with kb.pressed(keyboard.Key.shift):
+                kb.press("c"); kb.release("c")
+        else:
+            kb.press("c"); kb.release("c")
+    deadline = time.monotonic() + 1.5
+    while win32.user32.GetClipboardSequenceNumber() == seq and time.monotonic() < deadline:
+        time.sleep(0.03)
+    text = win32.clipboard_text() if win32.user32.GetClipboardSequenceNumber() != seq else None
+    if old is not None:
+        win32.set_clipboard_text(old)
+    return text
+
+
+# In terminals Ctrl+C stops the running program, so copy with Ctrl+Shift+C there.
+TERMINALS = {"windowsterminal.exe", "wt.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
+             "mintty.exe", "alacritty.exe", "wezterm-gui.exe", "putty.exe"}
+
+
+def read_selection():
+    """The text the user has selected in the window they're working in, or None if nothing is selected."""
+    hwnd = win32.user32.GetForegroundWindow()
+    if not hwnd or win32.window_pid(hwnd) in win32.OWN_PIDS:
+        return None
+    app = win32.process_name(hwnd) or ""
+    text = _copy(shift=app in TERMINALS)
+    text = (text or "").strip()
+    log.info("copied the selection from %s: %d chars", app or "unknown app", len(text))
+    return text or None
 
 
 def page_note(text):

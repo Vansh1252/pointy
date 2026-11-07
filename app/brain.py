@@ -9,6 +9,7 @@ from . import llm
 from . import memory
 from . import pagetext
 from . import prompts
+from . import reminders
 from . import replies
 from . import screen
 from . import sketches
@@ -17,7 +18,14 @@ from .config import cfg
 
 log = logging.getLogger("pointy")
 last_page = [None]  # the page text read for this question, reused by the follow-up after a search
+FOLLOW_UP_SECS = 300  # a question on an unchanged screen within this time continues the last request
+last_turn = {}        # the last request's messages, answer and screenshot, so a follow-up can continue it
 _warm = {"at": 0.0, "busy": False}
+
+
+def settings():
+    """Where questions go: the fast online model when Fast mode is on, otherwise the main model."""
+    return {"url": cfg["fast_url"], "model": cfg["fast_model"]} if cfg["fast"] else cfg
 
 
 def prewarm(force=False):
@@ -25,13 +33,13 @@ def prewarm(force=False):
     Ollama (like llama.cpp) reuses its KV cache when a request starts the same way as the last one, and every
     Pointy request starts with the same system prompt, so a tiny request now makes the real one faster.
     At most once a minute, in the background, and quietly: a failure here just means no head start."""
-    if _warm["busy"] or (not force and time.monotonic() - _warm["at"] < 60):
+    if cfg["fast"] or _warm["busy"] or (not force and time.monotonic() - _warm["at"] < 60):  # online: always ready
         return
     _warm["busy"], _warm["at"] = True, time.monotonic()
     def run():
         t = time.perf_counter()
         try:
-            llm.chat({"model": cfg["model"], "max_tokens": 1, "stream": False,
+            llm.chat({"model": settings()["model"], "max_tokens": 1, "stream": False,
                   "messages": [{"role": "system", "content": prompts.SYSTEM + memory.memory_prompt()},
                                {"role": "user", "content": "Ready?"}]})
             log.info("model warmed up in %.1fs", time.perf_counter() - t)
@@ -42,7 +50,28 @@ def prewarm(force=False):
     threading.Thread(target=run, daemon=True, name="prewarm").start()
 
 
+def system_prompt():
+    """The instructions, the user's remembered facts, and what Pointy is watching for (if anything)."""
+    until = bus.watching["until"]
+    return (prompts.SYSTEM + memory.memory_prompt() + reminders.prompt_note()
+            + (prompts.WATCHING_NOTE.format(until=until) if until else ""))
+
+
+def follow_up(question, past, image, plain):
+    """The last request's messages if this question continues it: same screen, soon after, nothing in between.
+    Sending them again unchanged lets the server reuse its cache of the screenshot instead of reading it again."""
+    t = last_turn
+    if not (plain and t and time.monotonic() - t["at"] < FOLLOW_UP_SECS and len(t["msgs"]) < 14):
+        return None
+    if len(past) < 2 or past[-2]["content"] != t["question"]:  # history was cleared, or a task note came in
+        return None
+    if not screen.same_screen(image, t["image"]):
+        return None
+    return [*t["msgs"], {"role": "assistant", "content": t["raw"]}]
+
+
 def ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
+    question = text
     if region:
         img, geom = screen.grab_screen()
         full, crop = screen.region_images(img, geom, region)
@@ -69,22 +98,31 @@ def ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
             bus.ui.put(("notice_quiet", f"Read the whole page ({len(page.split())} words)."))
     else:
         last_page[0] = None
+    text += prompts.TIME_NOTE.format(now=time.strftime("%H:%M on %A %d %B"))  # for "remind me at 6"
+    if replies.CLIP_WORDS.search(question):  # "rewrite what I copied": only then does the clipboard go along
+        clip = (win32.clipboard_text() or "").strip()
+        if clip:
+            context += prompts.CLIPBOARD_NOTE.format(text=clip[:6000])
     context += extra
     t = time.perf_counter()
+    earlier = follow_up(question, past, images[0], plain=not (region or extra or reuse_page))
+    if earlier:
+        log.info("same screen as the last question: continuing it without a new screenshot")
     for attempt in range(2):
         user = {"role": "user", "content": [
             *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{im}"}} for im in images),
             {"type": "text", "text": text + context},
-        ]}
+        ]} if not earlier else {"role": "user", "content": text + context}
+        msgs = [*(earlier or past), user]
         try:
             raw = llm.chat({
-                "model": cfg["model"],
-                "messages": [{"role": "system", "content": prompts.SYSTEM + memory.memory_prompt()}, *past, user],
+                "model": settings()["model"],
+                "messages": [{"role": "system", "content": system_prompt()}, *msgs],
                 "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": prompts.SCHEMA}},
                 "temperature": 0.2,
                 "max_tokens": 1500,  # room for a written answer + 5 steps; stops a rambling model running for minutes
                 "stream": False,
-            }, on_say=on_say)
+            }, settings(), on_say=on_say)
             break
         except RuntimeError as e:
             fit = llm.context_overflow(str(e))
@@ -101,6 +139,8 @@ def ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
                                     "to fit. To fix it, start Ollama with OLLAMA_CONTEXT_LENGTH=16384."))
             context = context[:keep] + "\n" + "(cut short to fit the model's context window)"
     reply = replies.parse_reply(raw)
+    last_turn.update(question=question, msgs=msgs, raw=raw, at=time.monotonic(),
+                     image=earlier and last_turn["image"] or images[0])
     log.info("model answered in %.1fs: %r | steps: %s", time.perf_counter() - t, reply["say"],
              [(st["mark"], st["label"]) for st in reply["steps"]])
     if not reply["steps"] and '"steps"' not in raw:
@@ -108,35 +148,52 @@ def ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
     return reply, geom
 
 
-def ask_next(task, done):
+def ask_next(task, done, system=prompts.NEXT_SYSTEM):
     b64, geom = screen.screenshot()
     progress = "\n".join(f"{i}. {d}" for i, d in enumerate(done, 1)) or "nothing yet"
     raw = llm.chat({
-        "model": cfg["model"],
-        "messages": [{"role": "system", "content": prompts.NEXT_SYSTEM + memory.memory_prompt()}, {"role": "user", "content": [
+        "model": settings()["model"],
+        "messages": [{"role": "system", "content": system + memory.memory_prompt()}, {"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
             {"type": "text", "text": f"Task: {task}\nDone so far:\n{progress}\nWhat is the next action?"}]}],
         "response_format": {"type": "json_schema", "json_schema": {"name": "next", "schema": prompts.NEXT_SCHEMA}},
         "temperature": 0.1,
         "max_tokens": 300,
         "stream": False,
-    })
+    }, settings())
     act = replies.parse_act(replies.repair_json(raw) or {}, allowed=(*prompts.ACTIONS, "done", "stuck"))
     if act["action"] == "none":
         act["action"] = "stuck"
     return act, geom
 
 
+def check_watch(until):
+    """Has the watched-for thing happened on screen? (happened, sentence to say)."""
+    b64, _ = screen.screenshot()
+    raw = llm.chat({
+        "model": settings()["model"],
+        "messages": [{"role": "system", "content": prompts.WATCH_SYSTEM.format(until=until)}, {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            {"type": "text", "text": "Has it happened yet?"}]}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "watch", "schema": prompts.WATCH_SCHEMA}},
+        "temperature": 0.0,
+        "max_tokens": 80,
+        "stream": False,
+    }, settings())
+    r = replies.repair_json(raw) or {}
+    return r.get("happened") is True, replies.clean(r.get("say"), 200)
+
+
 def draw_picture(what):
     """A line drawing of `what` from the model, as svg_strokes output. Text only (no screenshot), so it's quicker."""
     t = time.perf_counter()
     raw = llm.chat({
-        "model": cfg["model"],
+        "model": settings()["model"],
         "messages": [{"role": "user", "content": prompts.PICTURE.format(what=what)}],
         "temperature": 0.2,
         "max_tokens": 1200,
         "stream": False,
-    })
+    }, settings())
     lines, box = sketches.svg_strokes(raw)
     log.info("drew %r with %d strokes in %.1fs", what, len(lines), time.perf_counter() - t)
     return lines, box
