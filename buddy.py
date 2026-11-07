@@ -1,0 +1,498 @@
+"""The on-screen buddy: a small marigold arrow that lives beside your mouse,
+flies to whatever Pointy is talking about, and speaks through a bubble.
+
+Drawn with Pillow into a small per-pixel-alpha layered window
+(UpdateLayeredWindow) that moves with the arrow, so edges are smooth, shadows
+are real, and the rest of the screen is never covered.
+"""
+import ctypes, math, time
+import ctypes.wintypes as wt
+import tkinter as tk
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+# ---------- palette & type ----------
+MARIGOLD = (245, 183, 0)
+INK = (29, 42, 68)
+PAPER = (246, 243, 234)
+CORAL = (255, 107, 94)
+SLATE = (138, 147, 166)
+FONTS = r"C:\Windows\Fonts"
+
+SS = 2  # supersampling: draw at 2x, shrink for smooth edges
+
+user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+DPI = user32.GetDpiForSystem() / 96
+
+
+def px(v):
+    """Design units (96-dpi pixels) -> supersampled device pixels."""
+    return round(v * DPI * SS)
+
+
+def font(file, size, variation=None, fallback="segoeui.ttf"):
+    try:
+        f = ImageFont.truetype(f"{FONTS}\\{file}", px(size))
+        if variation:
+            f.set_variation_by_name(variation)
+        return f
+    except OSError:
+        return ImageFont.truetype(f"{FONTS}\\{fallback}", px(size))
+
+
+BODY = font("SegUIVar.ttf", 14.5, "Regular")
+LABEL = font("bahnschrift.ttf", 12.5, "SemiBold", "seguisb.ttf")
+
+
+def ease_out_cubic(t):
+    return 1 - (1 - t) ** 3
+
+
+def ease_in_out_cubic(t):
+    return 4 * t ** 3 if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2
+
+
+# ---------- native layered window ----------
+class BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+                ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+
+user32.GetDC.restype = wt.HDC
+user32.GetDC.argtypes = [wt.HWND]
+user32.GetParent.restype = wt.HWND
+user32.GetParent.argtypes = [wt.HWND]
+user32.UpdateLayeredWindow.argtypes = [wt.HWND, wt.HDC, ctypes.POINTER(wt.POINT), ctypes.POINTER(wt.SIZE),
+                                       wt.HDC, ctypes.POINTER(wt.POINT), wt.COLORREF,
+                                       ctypes.POINTER(BLENDFUNCTION), wt.DWORD]
+gdi32.CreateCompatibleDC.restype = wt.HDC
+gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
+gdi32.CreateDIBSection.restype = wt.HBITMAP
+gdi32.CreateDIBSection.argtypes = [wt.HDC, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p),
+                                   wt.HANDLE, wt.DWORD]
+gdi32.SelectObject.restype = wt.HGDIOBJ
+gdi32.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+gdi32.DeleteObject.argtypes = [wt.HGDIOBJ]
+
+
+class LayeredWindow:
+    """A click-through, always-on-top window whose pixels come from an RGBA image."""
+
+    def __init__(self, root):
+        self.win = tk.Toplevel(root)
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        self.win.geometry("1x1+-100+-100")
+        self.win.update()
+        self.hwnd = user32.GetParent(self.win.winfo_id())
+        ex = 0x80000 | 0x20 | 0x80 | 0x8000000  # LAYERED|TRANSPARENT|TOOLWINDOW|NOACTIVATE
+        user32.SetWindowLongW(self.hwnd, -20, user32.GetWindowLongW(self.hwnd, -20) | ex)
+        self.screen_dc = user32.GetDC(None)
+        self.mem_dc = gdi32.CreateCompatibleDC(self.screen_dc)
+        self.size, self.bits = None, ctypes.c_void_p()
+        self.blend = BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, per-pixel alpha
+
+    def _ensure(self, w, h):
+        if self.size == (w, h):
+            return
+        bmi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        bmp = gdi32.CreateDIBSection(self.mem_dc, ctypes.byref(bmi), 0, ctypes.byref(self.bits), None, 0)
+        old = gdi32.SelectObject(self.mem_dc, bmp)
+        if self.size:
+            gdi32.DeleteObject(old)
+        self.size = (w, h)
+
+    def show(self, img, x, y):
+        w, h = img.size
+        self._ensure(w, h)
+        a = np.asarray(img, dtype=np.uint16)
+        alpha = a[..., 3:4]
+        bgra = np.empty((h, w, 4), np.uint8)
+        bgra[..., :3] = (a[..., 2::-1] * alpha // 255).astype(np.uint8)  # premultiplied BGR
+        bgra[..., 3] = alpha[..., 0]
+        ctypes.memmove(self.bits, bgra.ctypes.data, bgra.nbytes)
+        user32.UpdateLayeredWindow(self.hwnd, self.screen_dc, ctypes.byref(wt.POINT(round(x), round(y))),
+                                   ctypes.byref(wt.SIZE(w, h)), self.mem_dc, ctypes.byref(wt.POINT(0, 0)),
+                                   0, ctypes.byref(self.blend), 2)
+
+
+# ---------- sprites ----------
+def arrow_sprites(color=MARIGOLD):
+    """Upright arrow (tip at top-centre) and its soft shadow, supersampled."""
+    s = px(1)
+    w, h = round(30 * s), round(38 * s)
+    cx, top = w / 2, 5 * s
+    pts = [(cx, top), (cx + 10 * s, top + 26 * s), (cx, top + 20.5 * s), (cx - 10 * s, top + 26 * s)]
+    arrow = Image.new("RGBA", (w, h))
+    d = ImageDraw.Draw(arrow)
+    d.polygon(pts, fill=color + (255,))
+    d.line(pts + [pts[0]], fill=(255, 255, 255, 255), width=max(1, round(1.8 * s)), joint="curve")
+    shadow = Image.new("RGBA", (w, h))
+    ImageDraw.Draw(shadow).polygon(pts, fill=(10, 14, 24, 120))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(2.2 * s))
+    return arrow, shadow, (cx, top)
+
+
+def wrap(words, f, max_w):
+    lines, cur = [], []
+    for wd in words:
+        if cur and f.getlength(" ".join(cur + [wd])) > max_w:
+            lines.append(cur)
+            cur = []
+        cur.append(wd)
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+class Bubble:
+    """Speech bubble laid out once for the full text, then revealed word by word
+    so it never changes size while it 'types'."""
+
+    PAD_X, PAD_Y, RADIUS, MAX_W, SHADOW, MAX_LINES = 14, 11, 14, 300, 10, 7
+
+    def __init__(self, text, label=None):
+        self.label = label
+        max_w = px(self.MAX_W) - 2 * px(self.PAD_X)
+        self.lines = wrap(text.split(), BODY, max_w)
+        if len(self.lines) > self.MAX_LINES:  # long answers get cut, not a bubble taller than the screen
+            self.lines = self.lines[:self.MAX_LINES]
+            self.lines[-1] = self.lines[-1] + ["…"]
+            while len(self.lines[-1]) > 2 and BODY.getlength(" ".join(self.lines[-1])) > max_w:
+                del self.lines[-1][-2]
+        self.words = [w for line in self.lines for w in line]
+        self.text = " ".join(self.words)
+        asc, desc = BODY.getmetrics()
+        self.line_h = round((asc + desc) * 1.18)
+        self.label_h = round(sum(LABEL.getmetrics()) * 1.25) if label else 0
+        text_w = max(BODY.getlength(" ".join(l)) for l in self.lines) if self.lines else 0
+        if label:
+            text_w = max(text_w, LABEL.getlength(label))
+        self.box_w = round(text_w) + 2 * px(self.PAD_X)
+        self.box_h = self.label_h + self.line_h * len(self.lines) + 2 * px(self.PAD_Y)
+        sh = px(self.SHADOW)
+        self.size = (self.box_w + 2 * sh, self.box_h + 2 * sh)
+        self._cache = (None, None)
+        self._base_img = None
+
+    def _base(self):
+        sh = px(self.SHADOW)
+        img = Image.new("RGBA", self.size)
+        box = (sh, sh, sh + self.box_w, sh + self.box_h)
+        shadow = Image.new("RGBA", self.size)
+        ImageDraw.Draw(shadow).rounded_rectangle((box[0], box[1] + px(3), box[2], box[3] + px(3)),
+                                                 px(self.RADIUS), fill=(5, 8, 16, 110))
+        img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(px(5))))
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle(box, px(self.RADIUS), fill=INK + (247,))
+        if self.label:
+            d.text((sh + px(self.PAD_X), sh + px(self.PAD_Y)), self.label, font=LABEL, fill=MARIGOLD + (255,))
+        return img
+
+    def render(self, revealed):
+        if self._cache[0] == revealed:
+            return self._cache[1]
+        if self._base_img is None:
+            self._base_img = self._base()
+        img = self._base_img.copy()
+        d = ImageDraw.Draw(img)
+        sh = px(self.SHADOW)
+        x, y = sh + px(self.PAD_X), sh + px(self.PAD_Y) + self.label_h
+        left = revealed
+        for line in self.lines:
+            if left <= 0:
+                break
+            d.text((x, y), " ".join(line[:left]), font=BODY, fill=PAPER + (255,))
+            left -= len(line)
+            y += self.line_h
+        self._cache = (revealed, img)
+        return img
+
+
+_think_base = None
+
+
+def thinking_bubble(t):
+    global _think_base
+    sh, r = px(10), px(5)
+    w, h = px(64), px(34)
+    if _think_base is None:
+        img = Image.new("RGBA", (w + 2 * sh, h + 2 * sh))
+        shadow = Image.new("RGBA", img.size)
+        ImageDraw.Draw(shadow).rounded_rectangle((sh, sh + px(3), sh + w, sh + h + px(3)), px(17), fill=(5, 8, 16, 100))
+        img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(px(5))))
+        ImageDraw.Draw(img).rounded_rectangle((sh, sh, sh + w, sh + h), px(17), fill=INK + (247,))
+        _think_base = img
+    img = _think_base.copy()
+    d = ImageDraw.Draw(img)
+    for i in range(3):
+        phase = (t * 2.4 - i * 0.18) % 1
+        lift = math.sin(phase * math.pi) * px(4) if phase < 0.5 else 0  # hop, then rest
+        cx, cy = sh + px(17) + i * px(15), sh + h / 2 - lift
+        a = 150 + int(105 * (lift / px(4)))
+        d.ellipse((cx - r / 1.6, cy - r / 1.6, cx + r / 1.6, cy + r / 1.6), fill=PAPER + (a,))
+    return img
+
+
+def layout(pos, W, H, has_bubble, screen):
+    """Where the arrow tip sits inside a W x H (supersampled) canvas, and whether the
+    bubble flips left/up to stay on a screen of size `screen` (device pixels)."""
+    if not has_bubble:
+        return np.array([W / 2, H / 2]), False, False
+    flip_x = pos[0] + (W - px(70)) / SS > screen[0]
+    flip_y = pos[1] + (H - px(70)) / SS > screen[1]
+    tip = np.array([W - px(70) if flip_x else px(70), H - px(70) if flip_y else px(70)], float)
+    return tip, flip_x, flip_y
+
+
+# ---------- the buddy ----------
+REST_ANGLE = -45.0  # degrees; arrow tip points up-left like a normal cursor
+
+
+class Buddy:
+    def __init__(self, root, mic_level=lambda: 0.0, show_idle=lambda: True):
+        self.layer = LayeredWindow(root)
+        self.mic_level, self.show_idle = mic_level, show_idle
+        self.arrow, self.arrow_shadow, self.tip = arrow_sprites()
+        self.arrows = {"idle": self.arrow, "thinking": self.arrow,
+                       "listening": arrow_sprites(CORAL)[0], "paused": arrow_sprites(SLATE)[0]}
+        p = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(p))
+        self.pos = np.array([p.x + 14.0 * DPI, p.y + 18.0 * DPI])
+        self.vel = np.zeros(2)
+        self.angle = REST_ANGLE
+        self.state = "idle"
+        self.flight = None      # (start, ctrl, end, t0, duration)
+        self.at_target = None   # screen point we're pointing at
+        self.ripple_t0 = None
+        self.bubble, self.bubble_t0, self.hold_until, self.fade_t0 = None, 0, 0, None
+        self.cps = 13.0         # reveal speed, chars per second (~ speech)
+        self.level = 0.0
+        self.bars = np.zeros(20)
+        self.last = time.perf_counter()
+        self.drawn_at, self.hidden = 0.0, False
+
+    # --- events from the app ---
+    def set_state(self, state):
+        self.state = state
+        if state in ("listening", "thinking"):
+            self.bubble = None
+
+    def say(self, text, label=None, target=None, rate=0, paused=False):
+        self.state = "paused" if paused else "idle"
+        self.cps = 13.0 * (1 + 0.1 * rate)
+        self.bubble = Bubble(text, label)
+        self.bubble_t0, self.fade_t0 = time.perf_counter(), None
+        self.at_target = None
+        if target:
+            self._fly(np.array(target, float))
+            self.at_target = np.array(target, float)
+            if self.flight:  # bubble opens once the arrow has landed
+                self.bubble_t0 += self.flight[4]
+        self.hold_until = self.bubble_t0 + len(self.bubble.text) / self.cps + 3.5
+
+    def dismiss(self):
+        if self.bubble and self.fade_t0 is None:
+            self.fade_t0 = time.perf_counter()
+
+    @property
+    def busy(self):
+        return self.bubble is not None or self.state in ("listening", "thinking")
+
+    # --- motion ---
+    def _fly(self, end):
+        start = self.pos.copy()
+        d = end - start
+        dist = float(np.hypot(*d))
+        if dist < 4:
+            return
+        normal = np.array([-d[1], d[0]]) / dist
+        ctrl = start + d * 0.5 + normal * min(140.0, dist * 0.22) * DPI  # gentle arc
+        dur = min(0.95, 0.38 + dist / (2600 * DPI))
+        self.flight = (start, ctrl, end, time.perf_counter(), dur)
+
+    def _cursor(self):
+        p = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(p))
+        return np.array([p.x + 14.0 * DPI, p.y + 18.0 * DPI])
+
+    def _move(self, now, dt):
+        if self.flight:
+            start, ctrl, end, t0, dur = self.flight
+            t = min(1.0, (now - t0) / dur)
+            e = ease_in_out_cubic(t)
+            p = (1 - e) ** 2 * start + 2 * (1 - e) * e * ctrl + e ** 2 * end
+            tangent = 2 * (1 - e) * (ctrl - start) + 2 * e * (end - ctrl)
+            if np.hypot(*tangent) > 1e-3 and t < 0.92:
+                target_angle = math.degrees(math.atan2(tangent[1], tangent[0])) + 90  # sprite points up
+                self.angle = self._turn(self.angle, target_angle, dt, 18)
+            self.vel = (p - self.pos) / max(dt, 1e-3)
+            self.pos = p
+            if t >= 1:
+                self.flight = None
+                if self.at_target is not None:
+                    self.ripple_t0 = now
+            return
+        if self.at_target is not None and self.bubble is not None:
+            goal = self.at_target
+        else:
+            if self.at_target is not None:      # bubble gone: head home
+                self.at_target = None
+                home = self._cursor()
+                if np.hypot(*(home - self.pos)) > 60 * DPI:
+                    return self._fly(home)
+            goal = self._cursor()
+        # critically damped spring: keeps up with the mouse without wobble
+        k = 520.0
+        c = 2 * math.sqrt(k)
+        self.vel += ((goal - self.pos) * k - self.vel * c) * dt
+        self.pos += self.vel * dt
+        self.angle = self._turn(self.angle, REST_ANGLE, dt, 10)
+
+    @staticmethod
+    def _turn(a, b, dt, speed):
+        diff = (b - a + 180) % 360 - 180
+        return a + diff * min(1.0, dt * speed)
+
+    # --- drawing ---
+    def settled(self):
+        return (self.state in ("idle", "paused") and self.bubble is None and self.flight is None
+                and self.ripple_t0 is None and self.level < 0.01 and float(np.hypot(*self.vel)) < 8)
+
+    def step(self):
+        now = time.perf_counter()
+        dt = self._advance(now)
+        visible = self.show_idle() or self.busy or self.flight is not None
+        if not visible:
+            if not self.hidden:
+                self.layer.show(Image.new("RGBA", (1, 1)), -10, -10)
+                self.hidden = True
+            return
+        if self.settled() and not self.hidden and now - self.drawn_at < 0.1:
+            return  # nothing moving: the slow breathing only needs ~10 fps
+        frame, origin = self._draw(now, dt)
+        self.layer.show(frame, *origin)
+        self.drawn_at, self.hidden = now, False
+
+    def render(self):
+        """Advance one frame and draw it; returns (RGBA image, screen origin). Used by tests."""
+        now = time.perf_counter()
+        dt = self._advance(now)
+        return self._draw(now, dt)
+
+    def _advance(self, now):
+        dt = min(1 / 30, now - self.last)
+        self.last = now
+        self._move(now, dt)
+        if self.bubble and self.fade_t0 is None and now > self.hold_until:
+            self.fade_t0 = now
+        if self.fade_t0 is not None and now - self.fade_t0 > 0.22:
+            self.bubble, self.fade_t0 = None, None
+        return dt
+
+    def _draw(self, now, dt):
+        has_bubble = self.bubble is not None or self.state == "thinking"
+        if self.bubble is not None:
+            bw, bh = self.bubble.size
+            W, H = bw + px(110), bh + px(110)
+        elif has_bubble:
+            W, H = px(200), px(170)
+        else:
+            W, H = px(150), px(150)
+        screen = (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
+        tip_local, flip_x, flip_y = layout(self.pos, W, H, has_bubble, screen)
+        canvas = Image.new("RGBA", (W, H))
+        self._draw_ripple(canvas, tip_local, now)
+        self._draw_halo(canvas, tip_local, dt)
+        self._draw_arrow(canvas, tip_local)
+        if has_bubble:
+            self._draw_bubble(canvas, tip_local, flip_x, flip_y, now)
+        origin = self.pos - tip_local / SS
+        return canvas.reduce(SS), (origin[0], origin[1])
+
+    def _draw_arrow(self, canvas, tip_local):
+        arrow = self.arrows.get(self.state, self.arrow)
+        breathe = 1 + 0.035 * math.sin(time.perf_counter() * 2.2) if self.state == "idle" and not self.flight else 1
+        for sprite, offset in ((self.arrow_shadow, (0, px(2.5))), (arrow, (0, 0))):
+            s = sprite
+            if breathe != 1:
+                s = s.resize((round(s.width * breathe), round(s.height * breathe)), Image.BICUBIC)
+            rot = s.rotate(-self.angle, resample=Image.BICUBIC, expand=True)
+            # where the tip ends up after rotating about the sprite centre
+            tx, ty = self.tip[0] * breathe - s.width / 2, self.tip[1] * breathe - s.height / 2
+            r = math.radians(self.angle)
+            rx, ry = tx * math.cos(r) - ty * math.sin(r), tx * math.sin(r) + ty * math.cos(r)
+            x = tip_local[0] - (rot.width / 2 + rx) + offset[0]
+            y = tip_local[1] - (rot.height / 2 + ry) + offset[1]
+            canvas.alpha_composite(rot, (round(x), round(y)))
+
+    def _draw_halo(self, canvas, tip_local, dt):
+        target = self.mic_level() if self.state == "listening" else 0.0
+        self.level += (target - self.level) * min(1.0, dt * 14)
+        if self.state != "listening" and self.level < 0.01:
+            return
+        # bars sit round the arrow's body, not its tip
+        r_ang = math.radians(self.angle + 90)
+        centre = tip_local + np.array([math.cos(r_ang), math.sin(r_ang)]) * px(15)
+        n = len(self.bars)
+        noise = np.abs(np.sin(np.arange(n) * 1.7 + time.perf_counter() * 9))
+        self.bars += ((0.25 + 0.75 * noise) * self.level - self.bars) * min(1.0, dt * 18)
+        d = ImageDraw.Draw(canvas)
+        alpha = 230 if self.state == "listening" else int(230 * self.level)
+        for i in range(n):
+            a = 2 * math.pi * i / n
+            r0 = px(24)
+            r1 = r0 + px(3) + self.bars[i] * px(16)
+            p0 = centre + np.array([math.cos(a), math.sin(a)]) * r0
+            p1 = centre + np.array([math.cos(a), math.sin(a)]) * r1
+            d.line([tuple(p0), tuple(p1)], fill=CORAL + (alpha,), width=px(2.6))
+
+    def _draw_ripple(self, canvas, tip_local, now):
+        if self.ripple_t0 is None:
+            return
+        t = (now - self.ripple_t0) / 0.75
+        if t >= 1:
+            self.ripple_t0 = None
+            return
+        e = ease_out_cubic(t)
+        r = px(5) + e * px(30)
+        d = ImageDraw.Draw(canvas)
+        cx, cy = tip_local
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=MARIGOLD + (int(220 * (1 - t)),), width=px(2.5))
+
+    def _draw_bubble(self, canvas, tip_local, flip_x, flip_y, now):
+        if self.state == "thinking" and self.bubble is None:
+            img, appear, alpha = thinking_bubble(now), 1.0, 1.0
+        else:
+            elapsed = now - self.bubble_t0
+            if elapsed < 0:
+                return
+            revealed, chars = 0, 0
+            for wd in self.bubble.words:
+                chars += len(wd) + 1
+                if chars > elapsed * self.cps + 6:  # first few letters show at once
+                    break
+                revealed += 1
+            img = self.bubble.render(max(1, revealed))
+            appear = ease_out_cubic(min(1.0, elapsed / 0.2))
+            alpha = appear
+            if self.fade_t0 is not None:
+                alpha = 1 - min(1.0, (now - self.fade_t0) / 0.22)
+        scale = 0.92 + 0.08 * appear
+        if scale != 1:
+            img = img.resize((round(img.width * scale), round(img.height * scale)), Image.BICUBIC)
+        if alpha < 1:
+            img = img.copy()
+            img.putalpha(img.getchannel("A").point(lambda v: int(v * alpha)))
+        gap = np.array([px(14), px(16)])
+        x = tip_local[0] - img.width - gap[0] + px(10) if flip_x else tip_local[0] + gap[0]
+        y = tip_local[1] - img.height - gap[1] + px(10) if flip_y else tip_local[1] + gap[1]
+        canvas.alpha_composite(img, (max(0, round(x)), max(0, round(y))))
