@@ -95,6 +95,8 @@ class LayeredWindow:
         self.hwnd = user32.GetParent(self.win.winfo_id())
         ex = 0x80000 | 0x20 | 0x80 | 0x8000000  # LAYERED|TRANSPARENT|TOOLWINDOW|NOACTIVATE
         user32.SetWindowLongW(self.hwnd, -20, user32.GetWindowLongW(self.hwnd, -20) | ex)
+        # leave the buddy, bubbles and ink out of screenshots, so the model only sees the user's screen
+        user32.SetWindowDisplayAffinity(self.hwnd, 0x11)  # WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+)
         self.screen_dc = user32.GetDC(None)
         self.mem_dc = gdi32.CreateCompatibleDC(self.screen_dc)
         self.size, self.bits = None, ctypes.c_void_p()
@@ -264,6 +266,7 @@ class Buddy:
         self.arrow, self.arrow_shadow, self.tip = arrow_sprites()
         self.arrows = {"idle": self.arrow, "thinking": self.arrow,
                        "listening": arrow_sprites(CORAL)[0], "paused": arrow_sprites(SLATE)[0]}
+        self.arrows["dictating"] = self.arrows["listening"]
         p = wt.POINT()
         user32.GetCursorPos(ctypes.byref(p))
         self.pos = np.array([p.x + 14.0 * DPI, p.y + 18.0 * DPI])
@@ -283,7 +286,7 @@ class Buddy:
     # --- events from the app ---
     def set_state(self, state):
         self.state = state
-        if state in ("listening", "thinking"):
+        if state in ("listening", "dictating", "thinking"):
             self.bubble = None
 
     def say(self, text, label=None, target=None, rate=0, paused=False, sticky=False):
@@ -318,7 +321,7 @@ class Buddy:
 
     @property
     def busy(self):
-        return self.bubble is not None or self.state in ("listening", "thinking")
+        return self.bubble is not None or self.state in ("listening", "dictating", "thinking")
 
     # --- motion ---
     def _fly(self, end):
@@ -448,9 +451,10 @@ class Buddy:
             canvas.alpha_composite(rot, (round(x), round(y)))
 
     def _draw_halo(self, canvas, tip_local, dt):
-        target = self.mic_level() if self.state == "listening" else 0.0
+        hearing = self.state in ("listening", "dictating")
+        target = self.mic_level() if hearing else 0.0
         self.level += (target - self.level) * min(1.0, dt * 14)
-        if self.state != "listening" and self.level < 0.01:
+        if not hearing and self.level < 0.01:
             return
         # bars sit round the arrow's body, not its tip
         r_ang = math.radians(self.angle + 90)
@@ -459,7 +463,7 @@ class Buddy:
         noise = np.abs(np.sin(np.arange(n) * 1.7 + time.perf_counter() * 9))
         self.bars += ((0.25 + 0.75 * noise) * self.level - self.bars) * min(1.0, dt * 18)
         d = ImageDraw.Draw(canvas)
-        alpha = 230 if self.state == "listening" else int(230 * self.level)
+        alpha = 230 if hearing else int(230 * self.level)
         for i in range(n):
             a = 2 * math.pi * i / n
             r0 = px(24)
@@ -593,6 +597,16 @@ class Ink:
         self.marks.append({"lines": lines, "lengths": lengths, "total": total,
                            "t0": time.perf_counter() + delay,
                            "dur": min(0.9, max(0.35, total / (1100 * DPI)))})
+        self._rebox()
+
+    def show_stroke(self, points):
+        """Draw the user's own mouse path as it is made (no pen animation)."""
+        ln = np.array(points, float)
+        length = max(1e-6, float(np.sum(np.hypot(*np.diff(ln, axis=0).T))))
+        self.marks = [{"lines": [ln], "lengths": [length], "total": length, "t0": -1e9, "dur": 1e-6}]
+        self._rebox()
+
+    def _rebox(self):
         allpts = np.vstack([ln for m in self.marks for ln in m["lines"]])
         margin = INK_W * 3 * DPI
         self.box = (*(allpts.min(axis=0) - margin), *(allpts.max(axis=0) + margin))

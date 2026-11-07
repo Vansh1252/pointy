@@ -42,7 +42,9 @@ def drain():
 
 def test_parse_reply():
     p = pointy.parse_reply
-    assert p("no json here") == {"say": "no json here", "details": "", "steps": []}
+    plain = p("no json here")
+    assert plain["say"] == "no json here" and plain["details"] == "" and plain["steps"] == []
+    assert plain["act"]["action"] == "none"
     assert p("")["say"]  # always something to say
     long_prose = "word " * 200  # a model that ignored JSON and wrote an essay: keep it all as details
     assert p(long_prose)["details"] == long_prose.strip()
@@ -111,7 +113,7 @@ def test_unreachable_server_message():
 
 def test_questions_run_one_at_a_time():
     real_ask, live, peak = pointy.ask, [0], [0]
-    def slow_ask(text, past):
+    def slow_ask(text, past, region=None):
         live[0] += 1; peak[0] = max(peak[0], live[0]); time.sleep(0.3); live[0] -= 1
         return {"say": f"answer to {text}", "steps": []}, GEOM
     pointy.ask = slow_ask
@@ -122,11 +124,12 @@ def test_questions_run_one_at_a_time():
         replies += [d for k, d in drain() if k == "answer"]
     pointy.ask = real_ask
     assert peak[0] == 1, f"{peak[0]} questions ran at once"
+    assert len(replies) == 2, f"only {len(replies)} of 2 answers were delivered"
     assert [m["content"] for m in pointy.history] == ["one", "answer to one", "two", "answer to two"]
 
 def test_escape_cancels_a_thinking_question():
     real_ask = pointy.ask
-    pointy.ask = lambda text, past: (time.sleep(1.5), ({"say": "late", "steps": []}, GEOM))[1]
+    pointy.ask = lambda text, past, region=None: (time.sleep(1.5), ({"say": "late", "steps": []}, GEOM))[1]
     pointy.history.clear(); drain()
     pointy.jobs.put(("text", "slow one"))
     time.sleep(0.3)
@@ -153,7 +156,9 @@ def _keys(*events):
 
 def _with_combo(fn):
     old_hotkey, old_stream = pointy.cfg["hotkey"], pointy.mic.stream
+    old_dictate = pointy.cfg["dictate_hotkey"]
     pointy.cfg["hotkey"], pointy.mic.stream = "Ctrl + Shift", _LiveStream()
+    pointy.cfg["dictate_hotkey"] = "Ctrl + Alt"
     pointy.held.clear(); drain()
     while not pointy.jobs.empty():
         pointy.jobs.get_nowait()
@@ -161,6 +166,7 @@ def _with_combo(fn):
         fn()
     finally:
         pointy.cfg["hotkey"], pointy.mic.stream = old_hotkey, old_stream
+        pointy.cfg["dictate_hotkey"] = old_dictate
         pointy.held.clear(); pointy.mic.recording.clear()
 
 def test_ctrl_shift_hold_records_and_release_sends():
@@ -173,8 +179,8 @@ def test_ctrl_shift_hold_records_and_release_sends():
         pointy.mic.started -= 1  # held for over a second
         _keys(("up", "shift"))
         assert not pointy.mic.recording.is_set()
-        kind, audio = pointy.jobs.get(timeout=1)
-        assert kind == "voice" and len(audio) == 1
+        kind, job = pointy.jobs.get(timeout=1)
+        assert kind == "voice" and len(job["audio"]) == 1 and job["region"] is None
         _keys(("up", "ctrl_l"))
     _with_combo(run)
 
@@ -193,6 +199,188 @@ def test_quick_tap_is_ignored():
         _keys(("up", "shift_r"), ("up", "ctrl_r"))
         assert pointy.jobs.empty() and ("state", "idle") in drain()
     _with_combo(run)
+
+def test_ctrl_alt_dictates_instead_of_asking():
+    def run():
+        _keys(("down", "ctrl_l"), ("down", "alt_l"))
+        assert pointy.mic.recording.is_set() and pointy.mic.mode == "dictate"
+        assert ("state", "dictating") in drain()
+        pointy.mic.chunks.append(pointy.np.zeros((1600, 1), "float32"))
+        pointy.mic.started -= 1
+        _keys(("up", "alt_l"), ("up", "ctrl_l"))
+        kind, _ = pointy.jobs.get(timeout=1)
+        assert kind == "dictate"
+    _with_combo(run)
+
+def test_keys_pointy_sends_itself_are_ignored():
+    def run():
+        K = pointy.keyboard.Key
+        pointy.on_press(K.ctrl_l, True)   # injected: our own Ctrl+V while pasting dictation
+        pointy.on_press(K.shift, True)
+        assert not pointy.held and not pointy.mic.recording.is_set()
+    _with_combo(run)
+
+def test_parse_act_and_keys():
+    a = pointy.parse_act({"action": "click", "bbox_2d": [10, 20, 30, 40], "label": "Save", "text": ""})
+    assert a["action"] == "click" and a["box"] == (10.0, 20.0, 30.0, 40.0) and pointy.describe(a) == "Click Save"
+    assert pointy.parse_act({"action": "format_disk"})["action"] == "none"  # only known actions
+    assert pointy.parse_act(None)["action"] == "none"
+    t = pointy.parse_act({"action": "type", "text": "hello", "label": "Search"})
+    assert pointy.describe(t) == 'Type "hello" into Search'
+    K = pointy.keyboard.Key
+    assert pointy.parse_keys("ctrl+s") == [K.ctrl, pointy.keyboard.KeyCode.from_char("s")]
+    assert pointy.parse_keys("Enter") == [K.enter] and pointy.parse_keys("ctrl+banana") is None
+
+def test_act_loop_does_actions_until_done():
+    did, nexts = [], iter([({"action": "type", "box": (0, 0, 10, 10), "text": "dark", "label": "Search", "say": ""}, GEOM),
+                           ({"action": "done", "box": None, "text": "", "label": "", "say": "Dark mode is on."}, GEOM)])
+    real = pointy.perform, pointy.ask_next, pointy.wait_for_go
+    pointy.perform = lambda act, rect: did.append((act["action"], rect))
+    pointy.ask_next = lambda task, done: next(nexts)
+    pointy.wait_for_go = lambda at: True
+    try:
+        first = pointy.parse_reply(json.dumps({"say": "Sure.", "details": "", "steps": [],
+                                               "act": {"action": "click", "bbox_2d": [0, 0, 500, 500], "text": "", "label": "Settings"}}))
+        drain(); pointy.cancel.clear(); pointy.history.clear()
+        pointy.act_loop("turn on dark mode", first, GEOM)
+    finally:
+        pointy.perform, pointy.ask_next, pointy.wait_for_go = real
+    assert [a for a, _ in did] == ["click", "type"]
+    assert did[0][1] == (-1920.0, 0.0, -960.0, 540.0)  # model box -> desktop pixels on the right monitor
+    events = drain()
+    assert [k for k, _ in events if k == "act_preview"] == ["act_preview", "act_preview"]
+    summary = [d for k, d in events if k == "act_end"][0][0]
+    assert summary.startswith("Dark mode is on.") and "2 actions" in summary
+
+def test_act_loop_stops_when_refused():
+    real = pointy.perform, pointy.wait_for_go
+    did = []
+    pointy.perform = lambda act, rect: did.append(act)
+    pointy.wait_for_go = lambda at: False  # the user pressed Esc
+    try:
+        first = pointy.parse_reply(json.dumps({"say": "", "details": "", "steps": [],
+                                               "act": {"action": "click", "bbox_2d": [0, 0, 5, 5], "text": "", "label": "X"}}))
+        drain(); pointy.cancel.clear()
+        pointy.act_loop("close it", first, GEOM)
+    finally:
+        pointy.perform, pointy.wait_for_go = real
+    assert did == [] and [d for k, d in drain() if k == "act_end"][0][0] == "Stopped."
+
+def _temp_memory(fn):
+    old = pointy.HOME, pointy.MEMORY_FILE
+    with tempfile.TemporaryDirectory() as d:
+        pointy.HOME, pointy.MEMORY_FILE = Path(d), Path(d) / "memory.json"
+        try:
+            fn()
+        finally:
+            pointy.HOME, pointy.MEMORY_FILE = old
+
+def test_memory_add_dedupe_forget_and_persist():
+    def run():
+        assert pointy.load_memories() == [] and pointy.memory_prompt() == ""
+        added, _ = pointy.remember(["Vansh works at Webvoltz.", "vansh works at webvoltz.", "Prefers short answers."])
+        assert added == ["Vansh works at Webvoltz.", "Prefers short answers."]  # duplicate skipped
+        items = pointy.load_memories()
+        assert [m["id"] for m in items] == [1, 2]
+        assert "[1] Vansh works at Webvoltz." in pointy.memory_prompt()
+        _, removed = pointy.remember([], [1])
+        assert removed == ["Vansh works at Webvoltz."] and [m["id"] for m in pointy.load_memories()] == [2]
+        pointy.remember(["New fact."])
+        assert pointy.load_memories()[-1]["id"] == 3  # ids are never reused
+        pointy.MEMORY_FILE.write_text("not json")
+        assert pointy.load_memories() == []  # a broken file doesn't crash anything
+    _temp_memory(run)
+
+def test_reply_memory_fields_are_cleaned():
+    r = pointy.parse_reply(json.dumps({"say": "Got it.", "details": "", "steps": [], "act": {"action": "none"},
+                                       "remember": ["Name is Vansh.", 5, "", "b", "c"], "forget": [3, True, "x"]}))
+    assert r["remember"] == ["Name is Vansh.", "b"] and r["forget"] == [3]
+
+def test_answer_saves_memories_the_model_asks_for():
+    def run():
+        real = pointy.ask
+        pointy.ask = lambda text, past, region=None: ({"say": "Nice to meet you.", "details": "", "steps": [], "act": pointy.parse_act(None),
+                                          "remember": ["Vansh is building Pointy."], "forget": []}, GEOM)
+        try:
+            drain(); pointy.cancel.clear()
+            pointy.answer("remember that I'm building Pointy")
+        finally:
+            pointy.ask = real
+        assert [m["text"] for m in pointy.load_memories()] == ["Vansh is building Pointy."]
+        assert ("memory", (["Vansh is building Pointy."], [])) in drain()
+    _temp_memory(run)
+
+def test_ask_and_dictate_keys_must_differ():
+    c = pointy.validate({"hotkey": "Ctrl + Alt", "dictate_hotkey": "Ctrl + Alt"})
+    assert c["hotkey"] == "Ctrl + Alt" and c["dictate_hotkey"] == "Ctrl + Shift"
+    assert pointy.validate({})["dictate_hotkey"] == "Ctrl + Alt"
+
+def _loop(cx, cy, rx, ry, turns=1.05, n=60):
+    t = pointy.np.linspace(0, 2 * pointy.np.pi * turns, n)
+    return [(cx + rx * pointy.np.cos(a), cy + ry * pointy.np.sin(a)) for a in t]
+
+def test_circle_is_recognised_and_scribbles_are_not():
+    r = pointy.circled_region(_loop(800, 500, 120, 60))
+    assert r and abs(r[0] - 680) < 3 and abs(r[2] - 920) < 3 and abs(r[1] - 440) < 3 and abs(r[3] - 560) < 3
+    assert pointy.circled_region([(100 + i * 20, 300) for i in range(30)]) is None   # a straight move
+    assert pointy.circled_region(_loop(800, 500, 6, 6)) is None                    # a tiny jiggle
+    assert pointy.circled_region(_loop(800, 500, 120, 60, turns=0.5)) is None      # half a circle
+    assert pointy.circled_region([(1, 1)] * 3) is None
+
+def test_circled_area_is_sent_outlined_and_zoomed():
+    from PIL import Image
+    img = Image.new("RGB", (1920, 1080), "white")
+    full, crop = pointy.region_images(img, (-1920, 0, 1920, 1080), (-1200, 400, -1100, 450))
+    assert full.size == (1920, 1080) and full.getpixel((720 - 6, 425)) != (255, 255, 255)  # outline drawn
+    assert crop.width > 100 * 1.5  # a small area is enlarged so its text is readable
+    sent = []
+    real = pointy.grab_screen, pointy.chat
+    pointy.chat = lambda body, s=None: (sent.append(body), '{"say": "That is a button.", "steps": []}')[1]
+    big = Image.new("RGB", (3840, 2160), "white")
+    try:
+        pointy.grab_screen = lambda: (img, GEOM)  # 1080p: outlined screenshot only
+        reply, _ = pointy.ask("what is this?", [], region=(-1200, 400, -1100, 450))
+        pointy.grab_screen = lambda: (big, (0, 0, 3840, 2160))  # 4K: plus a zoomed crop
+        pointy.ask("what is this?", [], region=(1000, 800, 1200, 900))
+    finally:
+        pointy.grab_screen, pointy.chat = real
+    hd, uhd = (b["messages"][-1]["content"] for b in sent)
+    assert [c["type"] for c in hd] == ["image_url", "text"] and "zoomed" not in hd[-1]["text"]
+    assert [c["type"] for c in uhd] == ["image_url", "image_url", "text"] and "zoomed" in uhd[-1]["text"]
+    assert "circled" in hd[-1]["text"] and reply["say"] == "That is a button."
+
+def test_page_questions_are_recognised():
+    for q in ["summarise this page", "Explain this article to me", "what does this say", "give me the key points"]:
+        assert pointy.wants_page(q), q
+    for q in ["where is the save button", "click send for me", "what time is it"]:
+        assert not pointy.wants_page(q), q
+
+def test_page_reading_refuses_unsafe_apps():
+    real = pointy.process_name, pointy.target_window[0]
+    sent = []
+    pointy.process_name = lambda h: "windowsterminal.exe"  # Ctrl+C would stop a running program there
+    pointy.target_window[0] = pointy._u32.GetDesktopWindow()
+    real_ctrl = pointy.keyboard.Controller
+    pointy.keyboard.Controller = lambda: sent.append("keys") or real_ctrl()
+    try:
+        assert pointy.read_page() is None and sent == []  # no keys were sent
+    finally:
+        pointy.process_name, pointy.target_window[0] = real
+        pointy.keyboard.Controller = real_ctrl
+
+def test_page_note_marks_cut_text():
+    assert "cut short" not in pointy.page_note("short page")
+    long_note = pointy.page_note("#" * (pointy.MAX_PAGE_CHARS + 50))
+    assert "cut short" in long_note and long_note.count("#") == pointy.MAX_PAGE_CHARS
+
+def test_clipboard_round_trip_restores_the_users_clipboard():
+    old = pointy.clipboard_text()
+    try:
+        assert pointy.set_clipboard_text("Pointy clipboard test ✓ हिंदी")
+        assert pointy.clipboard_text() == "Pointy clipboard test ✓ हिंदी"
+    finally:
+        if old is not None:
+            pointy.set_clipboard_text(old)
 
 def test_privacy_note():
     assert "stay on this PC" in pointy.privacy_note("http://localhost:11434/v1")

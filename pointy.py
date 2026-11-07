@@ -35,6 +35,8 @@ MAX_EDGE = 1280  # screenshot long edge sent to the model
 HOME = Path(os.environ.get("APPDATA", ".")) / APP
 CONFIG = HOME / "config.json"
 LOG_FILE = HOME / "pointy.log"
+MEMORY_FILE = HOME / "memory.json"
+MAX_MEMORIES = 100
 log = logging.getLogger("pointy")
 
 PROVIDERS = {  # name -> base URL (all speak the OpenAI chat-completions API)
@@ -65,17 +67,24 @@ MIN_TALK = 0.35  # seconds; a shorter hold is an accidental tap, not a question
 WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "small", "medium", "large-v3"]
 RATE_RANGE = (-5, 5)
 
+NL = "\n"
 DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b-instruct",
-            "hotkey": "Ctrl + Shift", "voice": "", "rate": 0, "whisper": "small.en", "buddy": True}
+            "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "", "rate": 0, "whisper": "small.en", "buddy": True,
+            "confirm_actions": True}
 
 MARKS = ("circle", "box", "arrow", "underline", "point", "none")
 MAX_STEPS = 5
+ACTIONS = ("click", "double_click", "right_click", "type", "key", "scroll_down", "scroll_up")
+POINTER_ACTIONS = ("click", "double_click", "right_click")  # these need a place on screen
+MAX_ACTIONS = 12  # per task, so a confused model can't click around forever
 
 SYSTEM = """You are Pointy, a friendly helper that lives next to the user's cursor on Windows.
 You get a screenshot of their screen and what they just said. You can draw on their screen to show them things.
 
 Reply with ONLY a JSON object:
-{"say": str, "details": str, "steps": [{"say": str, "mark": str, "label": str, "bbox_2d": [x1, y1, x2, y2]}]}
+{"say": str, "details": str, "steps": [{"say": str, "mark": str, "label": str, "bbox_2d": [x1, y1, x2, y2]}],
+ "act": {"action": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str},
+ "remember": [str], "forget": [int]}
 
 - "say": your spoken answer: 1-3 sentences of plain speech (no markdown, no lists). It is read aloud, so
   keep it short and give the gist.
@@ -96,13 +105,41 @@ Reply with ONLY a JSON object:
 Don't repeat the same sentence in "say" and a step: "say" sums up, the steps add the detail.
 Only mark things you can actually see in the screenshot. If you can't see it, say so instead of guessing.
 If the answer needs steps the user takes later (in a menu that isn't open yet), describe them in "say"
-and only mark what is visible now."""
+and only mark what is visible now.
+- "act": only when the user asks you to DO something on their PC for them ("open ...", "click ...",
+  "turn on ...", "type ...", "close ...", "scroll ..."): the FIRST action to take right now. After it runs
+  you will see the new screen and choose the next one.
+  "action": "click", "double_click", "right_click", "type" (types "text" into the field at bbox_2d),
+  "key" (presses "text", e.g. "enter", "ctrl+s"), "scroll_down" or "scroll_up".
+  "bbox_2d": where to act, on the same 0-1000 scale; "label": 1-4 words naming it.
+  When acting, keep "steps" empty and "say" short ("Sure, opening Settings.").
+  When not asked to do something, use {"action": "none", "bbox_2d": [], "text": "", "label": ""}.
+Never type passwords or payment details, and never act unless the user asked you to.
+- "remember": facts to keep about the user for future conversations, as short third-person sentences
+  ("Vansh works at Webvoltz.", "Prefers short answers."). Only when they ask you to remember something,
+  or tell you a lasting fact about themselves (name, job, projects, preferences, people they work with).
+  One fact per item, so each can be forgotten on its own ("User's name is Vansh." and "Vansh is
+  building Pointy." are two items). At most 2. Never passwords, card numbers, codes or other secrets. Usually [].
+- "forget": ids of remembered facts the user asks you to forget or that they just corrected. Usually []."""
 
 SCHEMA = {
     "type": "object",
     "properties": {
         "say": {"type": "string"},
         "details": {"type": "string"},
+        "remember": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
+        "forget": {"type": "array", "items": {"type": "integer"}},
+        "act": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["none", *ACTIONS]},
+                "bbox_2d": {"type": "array", "items": {"type": "integer"}},
+                "text": {"type": "string"},
+                "label": {"type": "string"},
+            },
+            "required": ["action", "bbox_2d", "text", "label"],
+            "additionalProperties": False,
+        },
         "steps": {"type": "array", "maxItems": MAX_STEPS, "items": {
             "type": "object",
             "properties": {
@@ -115,7 +152,7 @@ SCHEMA = {
             "additionalProperties": False,
         }},
     },
-    "required": ["say", "details", "steps"],
+    "required": ["say", "details", "steps", "act", "remember", "forget"],
     "additionalProperties": False,
 }
 OPTIONAL_PARAMS = ("response_format", "temperature", "max_tokens")  # some servers/models reject these
@@ -149,11 +186,17 @@ def validate(raw):
     c["provider"] = raw.get("provider") if raw.get("provider") in PROVIDERS else "Custom"
     if raw.get("hotkey") in HOTKEYS:
         c["hotkey"] = raw["hotkey"]
+    if raw.get("dictate_hotkey") in HOTKEYS:
+        c["dictate_hotkey"] = raw["dictate_hotkey"]
+    if c["dictate_hotkey"] == c["hotkey"]:  # the two keys must differ
+        c["dictate_hotkey"] = next(k for k in ("Ctrl + Alt", "Ctrl + Shift") if k != c["hotkey"])
     if raw.get("whisper") in WHISPER_SIZES:
         c["whisper"] = raw["whisper"]
     rate = raw.get("rate")
     if isinstance(rate, (int, float)) and not isinstance(rate, bool):
         c["rate"] = int(min(max(rate, RATE_RANGE[0]), RATE_RANGE[1]))
+    if isinstance(raw.get("confirm_actions"), bool):
+        c["confirm_actions"] = raw["confirm_actions"]
     if isinstance(raw.get("buddy"), bool):
         c["buddy"] = raw["buddy"]
     if "provider" not in raw:  # fresh install
@@ -190,6 +233,58 @@ def privacy_note(url):
         return f"Each question sends a screenshot of your screen to {host}, unencrypted over your network."
     return f"Each question sends a screenshot of your screen to {host}."
 
+# ---------- memory: lasting facts about the user ----------
+_memory_lock = threading.Lock()
+
+def load_memories():
+    try:
+        items = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
+        return [m for m in items if isinstance(m, dict) and isinstance(m.get("id"), int) and isinstance(m.get("text"), str)]
+    except FileNotFoundError:
+        return []
+    except (OSError, json.JSONDecodeError, TypeError):
+        log.exception("memory file unreadable; starting empty")
+        return []
+
+def _save_memories(items):
+    HOME.mkdir(parents=True, exist_ok=True)
+    tmp = MEMORY_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, MEMORY_FILE)
+
+def remember(texts, forget_ids=()):
+    """Add new facts (skipping duplicates) and drop forgotten ones. Returns (added, removed) texts."""
+    with _memory_lock:
+        items = load_memories()
+        removed = [m["text"] for m in items if m["id"] in set(forget_ids)]
+        items = [m for m in items if m["id"] not in set(forget_ids)]
+        known = {m["text"].casefold() for m in items}
+        next_id = max((m["id"] for m in items), default=0) + 1
+        added = []
+        for t in texts:
+            t = " ".join(t.split())[:200]
+            if t and t.casefold() not in known:
+                items.append({"id": next_id, "text": t, "added": time.strftime("%Y-%m-%d")})
+                known.add(t.casefold())
+                added.append(t)
+                next_id += 1
+        items = items[-MAX_MEMORIES:]  # ponytail: oldest drop off at 100; summarise them if that's ever too few
+        if added or removed:
+            _save_memories(items)
+        return added, removed
+
+def forget_all():
+    with _memory_lock:
+        _save_memories([])
+
+def memory_prompt():
+    items = load_memories()
+    if not items:
+        return ""
+    facts = NL.join(f"[{m['id']}] {m['text']}" for m in items)
+    return (NL + NL + "What you remember about the user (use it when it helps; refer to these by id to forget them):"
+            + NL + facts)
+
 cfg = load_config()
 ui = queue.Queue()      # (kind, payload) messages for the Tk thread
 jobs = queue.Queue()    # ("text"|"voice"|"clear", payload) for the worker thread
@@ -205,19 +300,60 @@ def rest_state():
 def primary_monitor(monitors):
     return next((m for m in monitors[1:] if m.get("is_primary")), monitors[1])
 
-def screenshot():
-    """JPEG of the primary monitor + its (left, top, width, height) in desktop pixels."""
+def grab_screen():
+    """Full-resolution image of the primary monitor + its (left, top, width, height) in desktop pixels."""
     with mss.MSS() as s:
         mon = primary_monitor(s.monitors)
         shot = s.grab(mon)
     img = Image.frombytes("RGB", shot.size, shot.rgb)
-    geom = (mon["left"], mon["top"], img.width, img.height)
-    scale = min(1.0, MAX_EDGE / max(img.size))
+    return img, (mon["left"], mon["top"], img.width, img.height)
+
+def encode(img, max_edge=MAX_EDGE):
+    scale = min(1.0, max_edge / max(img.size))
     if scale < 1:
-        img = img.resize((round(img.width * scale), round(img.height * scale)))
+        img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=80)
-    return base64.b64encode(buf.getvalue()).decode(), geom
+    img.convert("RGB").save(buf, "JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode()
+
+def screenshot():
+    """JPEG of the primary monitor + its (left, top, width, height) in desktop pixels."""
+    img, geom = grab_screen()
+    return encode(img), geom
+
+def circled_region(points):
+    """If the mouse path is a loop around something, its bounding box (desktop px); otherwise None,
+    so ordinary mouse movement while talking doesn't count."""
+    if len(points) < 8:
+        return None
+    pts = np.array(points, float)
+    (x1, y1), (x2, y2) = pts.min(axis=0), pts.max(axis=0)
+    w, h = x2 - x1, y2 - y1
+    if min(w, h) < 24 * buddy.DPI or max(w, h) < 40 * buddy.DPI:
+        return None
+    length = float(np.hypot(*np.diff(pts, axis=0).T).sum())
+    gap = float(np.hypot(*(pts[0] - pts[-1])))
+    if length < 1.3 * (w + h) or gap > 0.45 * (w + h):  # a loop is about 1.57 x (w + h) long and ends near its start
+        return None
+    return (float(x1), float(y1), float(x2), float(y2))
+
+def region_images(img, geom, region):
+    """The screen with the circled area outlined, and a sharp zoomed-in crop of that area."""
+    left, top = geom[0], geom[1]
+    x1, y1, x2, y2 = region[0] - left, region[1] - top, region[2] - left, region[3] - top
+    pad = 0.15 * max(x2 - x1, y2 - y1) + 20
+    box = (max(0, int(x1 - pad)), max(0, int(y1 - pad)), min(img.width, int(x2 + pad)), min(img.height, int(y2 + pad)))
+    crop = img.crop(box)
+    grow = min(2.0, 1024 / max(crop.size))  # small areas get enlarged so their text is readable
+    if grow > 1:
+        crop = crop.resize((round(crop.width * grow), round(crop.height * grow)), Image.LANCZOS)
+    full = img.copy()
+    ImageDraw.Draw(full).ellipse((x1 - 6, y1 - 6, x2 + 6, y2 + 6), outline=(255, 140, 0), width=6)
+    return full, crop
+
+CIRCLE_NOTE = ("\n\n(The user circled part of the screen while asking. It is outlined in orange in the first image "
+               "and shown zoomed in in the second image. Their question is about that area. "
+               "Give any bbox_2d on the first image.)")
 
 
 # ---------- brain ----------
@@ -245,7 +381,8 @@ def parse_reply(raw):
     if not isinstance(r, dict) or not isinstance(r.get("say"), str):
         text = raw.strip()
         return {"say": text[:400] or "I didn't get an answer. Try asking again.",
-                "details": text if len(text) > 400 else "", "steps": []}
+                "details": text if len(text) > 400 else "", "steps": [], "act": parse_act(None),
+                "remember": [], "forget": []}
     steps = []
     raw_steps = r.get("steps") if isinstance(r.get("steps"), list) else []
     if not raw_steps and r.get("point_x") is not None:  # older single-point format
@@ -268,7 +405,27 @@ def parse_reply(raw):
         if a.startswith(b) or b.startswith(a):  # same sentence twice: say it once, while its mark is drawn
             intro, steps[0]["say"] = "", max(intro, steps[0]["say"], key=len)
     details = r.get("details") if isinstance(r.get("details"), str) else ""
-    return {"say": intro, "details": details.strip()[:4000], "steps": steps}
+    keep = [t.strip() for t in r.get("remember") or [] if isinstance(t, str) and t.strip()][:2]
+    drop = [i for i in r.get("forget") or [] if isinstance(i, int) and not isinstance(i, bool)]
+    return {"say": intro, "details": details.strip()[:4000], "steps": steps, "act": parse_act(r.get("act")),
+            "remember": keep, "forget": drop}
+
+def parse_act(a, allowed=ACTIONS):
+    """One action from the model, cleaned up. Unknown actions become "none"."""
+    a = a if isinstance(a, dict) else {}
+    text = lambda k: a.get(k).strip() if isinstance(a.get(k), str) else ""
+    action = a.get("action") if a.get("action") in allowed else "none"
+    return {"action": action, "box": _box(a.get("bbox_2d")), "text": text("text")[:500],
+            "label": text("label")[:40], "say": text("say")[:200]}
+
+def describe(act):
+    what = {"click": "Click", "double_click": "Double-click", "right_click": "Right-click", "type": "Type",
+            "key": "Press", "scroll_down": "Scroll down", "scroll_up": "Scroll up"}.get(act["action"], act["action"])
+    if act["action"] == "type":
+        return f"{what} \"{act['text']}\"" + (f" into {act['label']}" if act["label"] else "")
+    if act["action"] == "key":
+        return f"{what} {act['text']}"
+    return f"{what} {act['label']}".strip()
 
 def to_rect(box, geom):
     """0-1000 model box -> desktop-pixel rect on the captured monitor."""
@@ -313,16 +470,31 @@ def chat(body, s=None):
 def list_models(s=None):
     return sorted(m["id"] for m in request("/models", s=s).get("data") or [])  # Ollama sends null when empty
 
-def ask(text, past):
-    b64, geom = screenshot()
+def ask(text, past, region=None):
+    if region:
+        img, geom = grab_screen()
+        full, crop = region_images(img, geom, region)
+        # Measured on a 1080p screen: the model read 9 px text fine without the zoom, and the extra image
+        # cost ~11 s. So zoom only when the screenshot is shrunk a lot (4K-class screens), where text is lost.
+        zoom = max(img.size) / MAX_EDGE > 1.6
+        images = [encode(full), encode(crop, 1024)] if zoom else [encode(full)]
+        text += CIRCLE_NOTE if zoom else CIRCLE_NOTE.replace(" and shown zoomed in in the second image", "")
+    else:
+        b64, geom = screenshot()
+        images = [b64]
+    if wants_page(text):  # after the screenshot, so the select-all highlight never shows in it
+        page = read_page()
+        if page:
+            text += page_note(page)
+            ui.put(("notice_quiet", f"Read the whole page ({len(page.split())} words)."))
     user = {"role": "user", "content": [
-        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+        *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{im}"}} for im in images),
         {"type": "text", "text": text},
     ]}
     t = time.perf_counter()
     raw = chat({
         "model": cfg["model"],
-        "messages": [{"role": "system", "content": SYSTEM}, *past, user],
+        "messages": [{"role": "system", "content": SYSTEM + memory_prompt()}, *past, user],
         "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": SCHEMA}},
         "temperature": 0.2,
         "max_tokens": 1500,  # room for a written answer + 5 steps; stops a rambling model running for minutes
@@ -334,6 +506,234 @@ def ask(text, past):
     if not reply["steps"] and '"steps"' not in raw:
         log.info("raw model output: %r", raw[:500])
     return reply, geom
+
+
+NEXT_SYSTEM = """You are Pointy, operating the user's Windows PC to finish a task they asked for.
+You see the screen as it is now. Reply with ONLY a JSON object:
+{"say": str, "action": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str}
+- "action": the single next action: "click", "double_click", "right_click", "type" (types "text" into the
+  field at bbox_2d), "key" (presses "text", e.g. "enter", "ctrl+s"), "scroll_down", "scroll_up",
+  "done" when the task is finished, or "stuck" when you can't see how to continue.
+- "bbox_2d": where to act, on a 0-1000 scale of the screenshot; [] for key, done and stuck.
+- "say": one short sentence for the user, e.g. "Opening Settings." or, when done, what you did.
+- "label": 1-4 words naming what you act on.
+Check "Done so far" first: if those actions already finished the task, answer "done". Never repeat an
+action that is already listed unless the screen shows it is needed again.
+Only act on things you can see. Never type passwords or payment details: say "stuck" and ask the user."""
+
+NEXT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "say": {"type": "string"},
+        "action": {"type": "string", "enum": [*ACTIONS, "done", "stuck"]},
+        "bbox_2d": {"type": "array", "items": {"type": "integer"}},
+        "text": {"type": "string"},
+        "label": {"type": "string"},
+    },
+    "required": ["say", "action", "bbox_2d", "text", "label"],
+    "additionalProperties": False,
+}
+
+def ask_next(task, done):
+    b64, geom = screenshot()
+    progress = NL.join(f"{i}. {d}" for i, d in enumerate(done, 1)) or "nothing yet"
+    raw = chat({
+        "model": cfg["model"],
+        "messages": [{"role": "system", "content": NEXT_SYSTEM + memory_prompt()}, {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            {"type": "text", "text": f"Task: {task}{NL}Done so far:{NL}{progress}{NL}What is the next action?"}]}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "next", "schema": NEXT_SCHEMA}},
+        "temperature": 0.1,
+        "max_tokens": 300,
+        "stream": False,
+    })
+    m = re.search(r"\{.*\}", raw, re.S)
+    try:
+        r = json.loads(m.group(0)) if m else {}
+    except json.JSONDecodeError:
+        r = {}
+    act = parse_act(r, allowed=(*ACTIONS, "done", "stuck"))
+    if act["action"] == "none":
+        act["action"] = "stuck"
+    return act, geom
+
+
+# ---------- hands: doing actions ----------
+_K = keyboard.Key
+KEY_NAMES = {"enter": _K.enter, "return": _K.enter, "tab": _K.tab, "esc": _K.esc, "escape": _K.esc,
+             "backspace": _K.backspace, "delete": _K.delete, "del": _K.delete, "space": _K.space,
+             "up": _K.up, "down": _K.down, "left": _K.left, "right": _K.right, "home": _K.home, "end": _K.end,
+             "pageup": _K.page_up, "pagedown": _K.page_down, "ctrl": _K.ctrl, "control": _K.ctrl,
+             "shift": _K.shift, "alt": _K.alt, "win": _K.cmd, "windows": _K.cmd,
+             **{f"f{i}": getattr(_K, f"f{i}") for i in range(1, 13)}}
+
+def parse_keys(text):
+    """"ctrl+s" -> [Key.ctrl, KeyCode('s')]; None if any part isn't a key we know."""
+    parts = [p for p in text.lower().replace(" ", "").split("+") if p]
+    keys = [KEY_NAMES.get(p) or (keyboard.KeyCode.from_char(p) if len(p) == 1 else None) for p in parts]
+    return keys if keys and all(keys) else None
+
+def perform(act, rect):
+    from pynput import mouse
+    m, kb, a = mouse.Controller(), keyboard.Controller(), act["action"]
+    if rect:
+        m.position = (round((rect[0] + rect[2]) / 2), round((rect[1] + rect[3]) / 2))
+        time.sleep(0.08)
+    if a == "click":
+        m.click(mouse.Button.left)
+    elif a == "double_click":
+        m.click(mouse.Button.left, 2)
+    elif a == "right_click":
+        m.click(mouse.Button.right)
+    elif a == "type":
+        if rect:
+            m.click(mouse.Button.left)
+            time.sleep(0.15)
+        kb.type(act["text"])
+    elif a == "key":
+        keys = parse_keys(act["text"])
+        if not keys:
+            raise RuntimeError(f"I don't know how to press {act['text']!r}.")
+        for k in keys[:-1]:
+            kb.press(k)
+        kb.press(keys[-1])
+        kb.release(keys[-1])
+        for k in reversed(keys[:-1]):
+            kb.release(k)
+    elif a in ("scroll_down", "scroll_up"):
+        m.scroll(0, -5 if a == "scroll_down" else 5)
+
+
+# ---------- reading the whole page ----------
+_u32, _k32 = ctypes.windll.user32, ctypes.windll.kernel32
+_W = buddy.wt
+_u32.GetForegroundWindow.restype = _W.HWND
+_u32.GetClipboardData.restype = _W.HANDLE
+_u32.GetClipboardData.argtypes = [_W.UINT]
+_u32.SetClipboardData.restype = _W.HANDLE
+_u32.SetClipboardData.argtypes = [_W.UINT, _W.HANDLE]
+_u32.OpenClipboard.argtypes = [_W.HWND]
+_u32.GetWindowThreadProcessId.argtypes = [_W.HWND, ctypes.POINTER(_W.DWORD)]
+_u32.SetForegroundWindow.argtypes = [_W.HWND]
+_u32.IsWindow.argtypes = [_W.HWND]
+_k32.GlobalLock.restype = ctypes.c_void_p
+_k32.GlobalLock.argtypes = [_W.HGLOBAL]
+_k32.GlobalUnlock.argtypes = [_W.HGLOBAL]
+_k32.GlobalAlloc.restype = _W.HGLOBAL
+_k32.GlobalAlloc.argtypes = [_W.UINT, ctypes.c_size_t]
+_k32.OpenProcess.restype = _W.HANDLE
+_k32.QueryFullProcessImageNameW.argtypes = [_W.HANDLE, _W.DWORD, _W.LPWSTR, ctypes.POINTER(_W.DWORD)]
+CF_UNICODETEXT = 13
+
+# Apps where select-all + copy is safe and gives the document's text. Never terminals (Ctrl+C stops
+# programs there) and never unknown apps.
+COPY_APPS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe",
+             "notepad.exe", "winword.exe", "wordpad.exe", "acrobat.exe", "acrord32.exe", "sumatrapdf.exe"}
+PAGE_WORDS = ("summar", "explain", "understand", "page", "article", "document", "pdf", "email", "read",
+              "whole", "entire", "full ", "everything", "tl;dr", "tldr", "below", "rest of", "key points",
+              "what does this say", "what is this about")
+MAX_PAGE_CHARS = 12000
+
+def wants_page(text):
+    t = text.lower()
+    return any(w in t for w in PAGE_WORDS)
+
+def _with_clipboard(fn):
+    for _ in range(20):  # another app may hold the clipboard for a moment
+        if _u32.OpenClipboard(None):
+            try:
+                return fn()
+            finally:
+                _u32.CloseClipboard()
+        time.sleep(0.02)
+    return None
+
+def clipboard_text():
+    def read():
+        h = _u32.GetClipboardData(CF_UNICODETEXT)
+        if not h:
+            return None
+        p = _k32.GlobalLock(h)
+        try:
+            return ctypes.wstring_at(p) if p else None
+        finally:
+            _k32.GlobalUnlock(h)
+    return _with_clipboard(read)
+
+def set_clipboard_text(text):
+    data = text.encode("utf-16-le") + b"\0\0"
+    h = _k32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE; the clipboard owns it after SetClipboardData
+    p = _k32.GlobalLock(h)
+    ctypes.memmove(p, data, len(data))
+    _k32.GlobalUnlock(h)
+    def write():
+        _u32.EmptyClipboard()
+        return bool(_u32.SetClipboardData(CF_UNICODETEXT, h))
+    return _with_clipboard(write)
+
+def window_pid(hwnd):
+    pid = _W.DWORD()
+    _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+def process_name(hwnd):
+    h = _k32.OpenProcess(0x1000, False, window_pid(hwnd))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf, size = ctypes.create_unicode_buffer(520), _W.DWORD(520)
+        ok = _k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
+        return Path(buf.value).name.lower() if ok else ""
+    finally:
+        _k32.CloseHandle(h)
+
+target_window = [None]  # the last window the user worked in that isn't Pointy
+
+def note_foreground():
+    h = _u32.GetForegroundWindow()
+    if h and window_pid(h) != os.getpid():
+        target_window[0] = h
+
+def read_page():
+    """The full text of the window the user is working in, via select-all + copy, with their
+    clipboard put back. None when the app isn't on the safe list or the window can't be brought forward."""
+    hwnd = target_window[0]
+    if not hwnd or not _u32.IsWindow(hwnd):
+        return None
+    app = process_name(hwnd)
+    if app not in COPY_APPS:
+        log.info("not reading the page: %s isn't on the copy allowlist", app or "unknown app")
+        return None
+    if _u32.GetForegroundWindow() != hwnd:
+        _u32.SetForegroundWindow(hwnd)
+        time.sleep(0.25)
+    if _u32.GetForegroundWindow() != hwnd:  # never send keys to a window we didn't mean
+        log.info("not reading the page: couldn't bring %s to the front", app)
+        return None
+    old = clipboard_text()
+    seq = _u32.GetClipboardSequenceNumber()
+    kb = keyboard.Controller()
+    with kb.pressed(keyboard.Key.ctrl):
+        kb.press("a"); kb.release("a")
+        time.sleep(0.05)
+        kb.press("c"); kb.release("c")
+    deadline = time.monotonic() + 1.5
+    while _u32.GetClipboardSequenceNumber() == seq and time.monotonic() < deadline:
+        time.sleep(0.03)
+    text = clipboard_text() if _u32.GetClipboardSequenceNumber() != seq else None
+    if old is not None:
+        set_clipboard_text(old)
+    if not text or len(text.strip()) < 200:  # a text box or the address bar was focused, not the page
+        log.info("page copy from %s gave %d chars; using the screenshot only", app, len(text or ""))
+        return None
+    text = "\n".join(line.rstrip() for line in text.strip().splitlines() if line.strip())
+    log.info("read the page from %s: %d chars", app, len(text))
+    return text
+
+def page_note(text):
+    cut = len(text) > MAX_PAGE_CHARS
+    return (f"\n\nFull text of the window they're looking at, including parts scrolled out of view"
+            f"{' (cut short, it is longer)' if cut else ''}:\n\"\"\"\n{text[:MAX_PAGE_CHARS]}\n\"\"\"")
 
 
 # ---------- mouth ----------
@@ -357,6 +757,12 @@ def speak(text, voice=None, rate=None):
         _speech = subprocess.Popen(["powershell", "-NoProfile", "-Command", ps],
                                    creationflags=subprocess.CREATE_NO_WINDOW,
                                    env={**os.environ, "P_SAY": text, "P_VOICE": voice, "P_RATE": str(int(rate))})
+
+def cursor_pos():
+    p = buddy.wt.POINT()
+    buddy.user32.GetCursorPos(buddy.ctypes.byref(p))
+    return p.x, p.y
+
 
 def speak_wait(text):
     """Speak and block until done, Esc, or a new question (both set `cancel`)."""
@@ -426,6 +832,7 @@ class Mic:
     def __init__(self):
         self.stream, self.missing = None, False
         self.chunks, self.recording, self.level, self.started = [], threading.Event(), 0.0, 0.0
+        self.mode = "ask"
 
     @property
     def ok(self):
@@ -462,8 +869,9 @@ class Mic:
                 log.warning("no usable microphone: %s", e)
                 ui.put(("notice", "No microphone found. You can still type questions in the Pointy window."))
 
-    def start(self):
+    def start(self, mode="ask"):
         self.chunks.clear()
+        self.mode = mode  # "ask" a question, or "dictate" text into the active app
         self.started = time.monotonic()
         self.recording.set()
 
@@ -485,44 +893,147 @@ def guarded(fn):
     return wrapper
 
 held = set()  # keys currently down, as pynput reports them
+stroke = []   # mouse path while asking, for circle-to-ask (appended by the UI thread)
+MODES = {"ask": "hotkey", "dictate": "dictate_hotkey"}  # recording mode -> its setting
+LISTEN_STATE = {"ask": "listening", "dictate": "dictating"}
 
-def combo_held():
-    return all(held & group for group in HOTKEYS[cfg["hotkey"]])
+def combo_held(setting):
+    return all(held & group for group in HOTKEYS[cfg[setting]])
 
-def in_combo(key):
-    return any(key in group for group in HOTKEYS[cfg["hotkey"]])
+def in_combo(key, setting):
+    return any(key in group for group in HOTKEYS[cfg[setting]])
 
 @guarded
-def on_press(key, *_):  # pynput 1.8 also passes an "injected" flag
+def on_press(key, injected=False, *_):  # pynput 1.8 passes an "injected" flag
+    if injected:  # keys Pointy itself sends (Ctrl+V when dictating) aren't the user's
+        return
     held.add(key)
     if key == keyboard.Key.esc:
         ui.put(("escape", None))
     if mic.recording.is_set():
-        if not in_combo(key):  # e.g. Ctrl+Shift+T: they're using a shortcut, not talking
+        if not in_combo(key, MODES[mic.mode]):  # e.g. Ctrl+Shift+T: they're using a shortcut, not talking
             mic.stop()
             ui.put(("state", rest_state()))
         return
-    if combo_held() and not paused.is_set():
-        cancel.set()     # stop presenting the previous answer
-        stop_speaking()  # otherwise the mic hears Pointy's own voice
-        if not mic.ok:
-            ui.put(("notice", "No microphone found. You can still type questions in the Pointy window."))
+    if paused.is_set():
+        return
+    for mode, setting in MODES.items():
+        if combo_held(setting):
+            cancel.set()     # stop presenting the previous answer
+            stop_speaking()  # otherwise the mic hears Pointy's own voice
+            if not mic.ok:
+                ui.put(("notice", "No microphone found. You can still type questions in the Pointy window."))
+                return
+            stroke.clear()
+            mic.start(mode)
+            ui.put(("state", LISTEN_STATE[mode]))
             return
-        mic.start()
-        ui.put(("state", "listening"))
 
 @guarded
-def on_release(key, *_):
+def on_release(key, injected=False, *_):
+    if injected:
+        return
     held.discard(key)
-    if mic.recording.is_set() and in_combo(key) and not combo_held():
-        audio = mic.stop()
+    if mic.recording.is_set() and in_combo(key, MODES[mic.mode]) and not combo_held(MODES[mic.mode]):
+        mode, audio = mic.mode, mic.stop()
         if audio and time.monotonic() - mic.started >= MIN_TALK:
-            jobs.put(("voice", audio))
+            if mode == "ask":
+                region = circled_region(list(stroke))
+                ui.put(("stroke", region))
+                jobs.put(("voice", {"audio": audio, "region": region}))
+            else:
+                jobs.put(("dictate", audio))
         else:
             ui.put(("state", rest_state()))
 
 
 # ---------- the worker: one question at a time ----------
+awaiting = threading.Event()  # an action is waiting for Enter / Esc
+approved = threading.Event()
+
+def wait_for_go(cursor_at):
+    """Ask mode: wait for Enter (go) or Esc (stop). Auto mode: a 1.5 s window to stop it,
+    by pressing Esc or simply moving the mouse."""
+    if cfg["confirm_actions"]:
+        approved.clear()
+        awaiting.set()
+        try:
+            while not approved.is_set():
+                if cancel.is_set():
+                    return False
+                time.sleep(0.05)
+            return True
+        finally:
+            awaiting.clear()
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 1.5:
+        x, y = cursor_pos()
+        if cancel.is_set() or abs(x - cursor_at[0]) + abs(y - cursor_at[1]) > 40:
+            cancel.set()
+            return False
+        time.sleep(0.05)
+    return True
+
+def key_filter(listener, msg, data):
+    """While an action waits for approval, Enter and Esc belong to Pointy and don't reach the app."""
+    if awaiting.is_set() and data.vkCode in (0x0D, 0x1B):  # VK_RETURN, VK_ESCAPE
+        if msg in (0x100, 0x104):  # WM_KEYDOWN, WM_SYSKEYDOWN
+            if data.vkCode == 0x0D:
+                approved.set()
+            else:
+                cancel.set()
+                ui.put(("escape", None))
+        listener.suppress_event()
+    return True
+
+def act_loop(task, reply, geom):
+    """Do a task one action at a time: show it, wait for approval, do it, look again."""
+    act, done = reply["act"], []
+    ui.put(("state", "acting"))
+    if reply["say"]:
+        speak(reply["say"])
+    ending = None
+    for _ in range(MAX_ACTIONS):
+        if cancel.is_set():
+            ending = "Stopped."
+            break
+        if act["action"] in ("done", "stuck", "none"):
+            ending = act["say"] or ("Done." if act["action"] == "done" else
+                                    "I'm not sure how to go on from here. Can you take it from here?")
+            break
+        if done and describe(act) == done[-1]:  # same action again: the last one changed nothing
+            ending = f"I already did \"{done[-1]}\" and nothing changed, so I stopped there."
+            break
+        rect = to_rect(act["box"], geom) if act["box"] else None
+        if act["action"] in POINTER_ACTIONS and rect is None:
+            ending = f"I can't see where to {describe(act).lower()}."
+            break
+        ui.put(("act_preview", (act, rect, cfg["confirm_actions"])))
+        if act["say"]:
+            speak(act["say"])
+        if not wait_for_go(cursor_pos()):
+            ending = "Stopped."
+            break
+        ui.put(("act_clear", None))
+        time.sleep(0.15)
+        perform(act, rect)
+        done.append(describe(act))
+        log.info("did: %s", done[-1])
+        time.sleep(1.5)  # let the app react before looking again
+        result = run_cancellable(lambda: ask_next(task, done))
+        if result is None:
+            ending = "Stopped."
+            break
+        act, geom = result
+        log.info("next action: %s %r", act["action"], act["label"] or act["text"])
+    else:
+        ending = f"I stopped after {MAX_ACTIONS} actions. Tell me if you want me to keep going."
+    summary = ending + (f" ({len(done)} action{'s' if len(done) != 1 else ''})" if done else "")
+    history.append({"role": "assistant", "content": "Actions: " + "; ".join(done) + ". " + ending})
+    del history[:-12]
+    speak(ending)
+    ui.put(("act_end", (summary, done)))
+
 def run_cancellable(fn):
     """Run fn on a helper thread; return None as soon as Esc cancels (the helper's late result is dropped)."""
     box = {}
@@ -542,17 +1053,27 @@ def run_cancellable(fn):
         raise box["err"]
     return box["ok"]
 
-def answer(text):
+def answer(text, region=None):
     ui.put(("log", ("You", text)))
     ui.put(("state", "thinking"))
-    result = run_cancellable(lambda: ask(text, list(history)))
+    if region:
+        log.info("asked about a circled area %s", tuple(round(v) for v in region))
+    result = run_cancellable(lambda: ask(text, list(history), region))
     if result is None:
         ui.put(("state", rest_state()))
         return
     reply, geom = result
+    if reply.get("remember") or reply.get("forget"):
+        added, removed = remember(reply.get("remember", []), reply.get("forget", []))
+        if added or removed:
+            log.info("memory: added %s, removed %s", added, removed)
+            ui.put(("memory", (added, removed)))
     history.extend([{"role": "user", "content": text}, {"role": "assistant", "content": answer_text(reply)}])
     del history[:-12]  # ponytail: last 6 exchanges, text only; add summaries if you want long memory
-    present(reply, geom)
+    if (reply.get("act") or {}).get("action") in ACTIONS:
+        act_loop(text, reply, geom)
+    else:
+        present(reply, geom)
 
 def present(reply, geom):
     """Speak the intro, then show and speak each step in turn. The UI thread does the drawing."""
@@ -578,18 +1099,23 @@ def worker():
                 history.clear()
                 continue
             cancel.clear()
-            text = data
-            if kind == "voice":
+            text, region = data, None
+            if kind in ("voice", "dictate"):
+                if isinstance(data, dict):
+                    data, region = data["audio"], data.get("region")
                 ui.put(("state", "thinking"))
                 audio = np.concatenate(data).flatten()
                 t = time.perf_counter()
                 text = transcribe(audio)
-                log.info("heard %.1fs of audio in %.1fs (%s): %r", len(audio) / RATE,
-                         time.perf_counter() - t, cfg["whisper"], text)
+                log.info("heard %.1fs of audio in %.1fs (%s, %s): %r", len(audio) / RATE,
+                         time.perf_counter() - t, cfg["whisper"], kind, text)
                 if not text or cancel.is_set():
                     ui.put(("state", rest_state()))
                     continue
-            answer(text)
+                if kind == "dictate":
+                    ui.put(("type", text))
+                    continue
+            answer(text, region)
         except Exception as e:
             log.exception("question failed")
             ui.put(("reply", (str(e) if isinstance(e, RuntimeError) else f"Something went wrong: {e}", None, None)))
@@ -599,9 +1125,11 @@ def start_worker():
 
 
 # ---------- the notch: a pill at the top-centre that expands into the panel ----------
-STATUS = {"idle": "Ready", "listening": "Listening", "thinking": "Thinking", "paused": "Paused"}
+STATUS = {"idle": "Ready", "listening": "Listening", "dictating": "Dictating", "thinking": "Thinking",
+          "paused": "Paused", "acting": "Working"}
 HEX = lambda rgb: "#%02x%02x%02x" % rgb
-DOT = {"idle": HEX(buddy.MARIGOLD), "listening": HEX(buddy.CORAL),
+DOT = {"idle": HEX(buddy.MARIGOLD), "listening": HEX(buddy.CORAL), "dictating": HEX(buddy.CORAL),
+       "acting": HEX(buddy.MARIGOLD),
        "thinking": HEX(buddy.MARIGOLD), "paused": HEX(buddy.SLATE)}
 DOT_DIM = "#6b5a24"   # thinking pulses between marigold and this
 BG = HEX(buddy.INK)   # same ink as the buddy's speech bubbles
@@ -615,7 +1143,7 @@ SUGGESTIONS = ["What am I looking at?", "Explain the error on my screen", "Where
 
 class Notch:
     PILL = (300, 42)     # design px; scaled by DPI
-    PANEL = (460, 640)
+    PANEL = (460, 710)
     TOP_GAP = 10
 
     def __init__(self, root):
@@ -641,6 +1169,7 @@ class Notch:
         try:  # Windows 11: smooth rounded corners + hairline border on a borderless window
             hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(ctypes.c_int(2)), 4)
+            ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, 0x11)  # WDA_EXCLUDEFROMCAPTURE
         except Exception:
             log.info("rounded corners unavailable (needs Windows 11)")
 
@@ -753,11 +1282,12 @@ class Notch:
         close.pack(side="right", padx=(self._px(12), 0))
         close.bind("<Button-1>", lambda _e: self.collapse())
         self.tabs = {"settings": self._tab_label(head, "Settings", "settings"),
+                     "memory": self._tab_label(head, "Memory", "memory"),
                      "chat": self._tab_label(head, "Chat", "chat")}
         for lbl in self.tabs.values():
             lbl.pack(side="right", padx=(self._px(10), 0))
 
-        self.pages = {"chat": self._chat_tab(p), "settings": self._settings_tab(p)}
+        self.pages = {"chat": self._chat_tab(p), "memory": self._memory_tab(p), "settings": self._settings_tab(p)}
         self.show("chat")
         return p
 
@@ -779,6 +1309,51 @@ class Notch:
             fill = DOT["thinking"] if int(now * 2.5) % 2 else DOT_DIM
             for dot in (self.dot, self.pill_dot):
                 dot.itemconfig(dot.dot, fill=fill)
+
+    # --- memory ---
+    def _memory_tab(self, parent):
+        f = ttk.Frame(parent, padding=(self._px(18), self._px(8), self._px(18), self._px(16)))
+        tk.Label(f, text="What Pointy remembers about you", bg=BG, fg=TEXT,
+                 font=("Segoe UI Semibold", 11)).pack(anchor="w")
+        tk.Label(f, text="Say \"remember that...\" or \"forget that...\". Stored on this PC and sent to your "
+                         "model server with each question.", bg=BG, fg=MUTED, font=(UI_FONT, 9),
+                 wraplength=self._px(400), justify="left").pack(anchor="w", pady=(2, self._px(10)))
+        box = tk.Frame(f, bg=BG_RAISED)
+        box.pack(fill="both", expand=True)
+        self.mem_canvas = tk.Canvas(box, bg=BG_RAISED, highlightthickness=0)
+        bar = ttk.Scrollbar(box, command=self.mem_canvas.yview)
+        self.mem_canvas.config(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.mem_canvas.pack(side="left", fill="both", expand=True)
+        self.mem_list = tk.Frame(self.mem_canvas, bg=BG_RAISED)
+        win = self.mem_canvas.create_window(0, 0, window=self.mem_list, anchor="nw")
+        self.mem_list.bind("<Configure>", lambda _e: self.mem_canvas.config(scrollregion=self.mem_canvas.bbox("all")))
+        self.mem_canvas.bind("<Configure>", lambda e: self.mem_canvas.itemconfig(win, width=e.width))
+        ttk.Button(f, text="Forget everything", command=self._forget_all).pack(anchor="e", pady=(self._px(10), 0))
+        self.refresh_memory()
+        return f
+
+    def refresh_memory(self):
+        for w in self.mem_list.winfo_children():
+            w.destroy()
+        items = load_memories()
+        if not items:
+            tk.Label(self.mem_list, text="Nothing yet. Tell Pointy about yourself, or say \"remember that...\".",
+                     bg=BG_RAISED, fg=MUTED, font=(UI_FONT, 10), wraplength=self._px(360),
+                     justify="left").pack(anchor="w", padx=self._px(14), pady=self._px(12))
+            return
+        for m in reversed(items):  # newest first
+            row = tk.Frame(self.mem_list, bg=BG_RAISED)
+            row.pack(fill="x", padx=self._px(14), pady=(self._px(8), 0))
+            forget = tk.Label(row, text="Forget", bg=BG_RAISED, fg=MUTED, font=(UI_FONT, 9), cursor="hand2")
+            forget.pack(side="right", padx=(self._px(10), 0))
+            forget.bind("<Button-1>", lambda _e, i=m["id"]: (remember([], [i]), self.refresh_memory()))
+            tk.Label(row, text=m["text"], bg=BG_RAISED, fg=TEXT, font=(UI_FONT, 10), anchor="w", justify="left",
+                     wraplength=self._px(300)).pack(side="left", fill="x", expand=True)
+
+    def _forget_all(self):
+        forget_all()
+        self.refresh_memory()
 
     # --- chat ---
     def _chat_tab(self, parent):
@@ -814,6 +1389,8 @@ class Notch:
 
     def hint(self):
         self.write("dim", f"Hold {cfg['hotkey']} and ask about anything on your screen, or type below. "
+                          f"Circle something with the mouse while you ask to ask about just that. "
+                          f"Hold {cfg['dictate_hotkey']} to dictate: what you say is typed into the app you're in. "
                           f"Press Esc to cancel a question or dismiss an answer.\n\n"
                           f"Answering with {cfg['model']} via {cfg['provider']}.\n")
 
@@ -851,10 +1428,12 @@ class Notch:
     def _settings_tab(self, parent):
         f = ttk.Frame(parent, padding=(self._px(18), self._px(8), self._px(18), self._px(16)))
         f.columnconfigure(1, weight=1)
-        self.v = {k: tk.StringVar(value=str(cfg[k])) for k in ("provider", "url", "model", "hotkey", "voice", "whisper")}
+        self.v = {k: tk.StringVar(value=str(cfg[k]))
+                  for k in ("provider", "url", "model", "hotkey", "dictate_hotkey", "voice", "whisper")}
         self.v["key"] = tk.StringVar(value=api_key(cfg["url"]))
         self.v["rate"] = tk.IntVar(value=int(cfg["rate"]))
         self.v["buddy"] = tk.BooleanVar(value=cfg["buddy"])
+        self.v["confirm"] = tk.BooleanVar(value=cfg["confirm_actions"])
 
         def row(r, label, widget, extra=None):
             ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=6, padx=(0, 10))
@@ -878,20 +1457,24 @@ class Notch:
         self.v["url"].trace_add("write", lambda *_: self._url_changed())
 
         ttk.Label(f, text="Voice & input", font=("Segoe UI Semibold", 11)).grid(row=7, column=0, sticky="w", pady=(16, 0))
-        row(8, "Push-to-talk", ttk.Combobox(f, textvariable=self.v["hotkey"], values=list(HOTKEYS), state="readonly"))
+        row(8, "Ask (hold)", ttk.Combobox(f, textvariable=self.v["hotkey"], values=list(HOTKEYS), state="readonly"))
+        row(9, "Dictate (hold)", ttk.Combobox(f, textvariable=self.v["dictate_hotkey"], values=list(HOTKEYS),
+                                              state="readonly"))
         self.voices = ttk.Combobox(f, textvariable=self.v["voice"], state="readonly")
-        row(9, "Voice", self.voices, ttk.Button(f, text="▶", width=3, command=self.preview_voice))
-        row(10, "Speed", ttk.Scale(f, from_=RATE_RANGE[0], to=RATE_RANGE[1], variable=self.v["rate"]))
-        row(11, "Speech model", ttk.Combobox(f, textvariable=self.v["whisper"], values=WHISPER_SIZES, state="readonly"))
+        row(10, "Voice", self.voices, ttk.Button(f, text="▶", width=3, command=self.preview_voice))
+        row(11, "Speed", ttk.Scale(f, from_=RATE_RANGE[0], to=RATE_RANGE[1], variable=self.v["rate"]))
+        row(12, "Speech model", ttk.Combobox(f, textvariable=self.v["whisper"], values=WHISPER_SIZES, state="readonly"))
         ttk.Checkbutton(f, text="Show buddy cursor all the time", variable=self.v["buddy"],
-                        style="Switch.TCheckbutton").grid(row=12, column=0, columnspan=2, sticky="w", pady=(10, 0))
+                        style="Switch.TCheckbutton").grid(row=13, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         btns = ttk.Frame(f)
-        btns.grid(row=13, column=0, columnspan=3, sticky="ew", pady=(20, 0))
+        ttk.Checkbutton(f, text="Ask before each action when Pointy works for you", variable=self.v["confirm"],
+                        style="Switch.TCheckbutton").grid(row=14, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        btns.grid(row=15, column=0, columnspan=3, sticky="ew", pady=(20, 0))
         ttk.Button(btns, text="Test connection", command=self.test).pack(side="left")
         ttk.Button(btns, text="Save", style="Accent.TButton", command=self.save).pack(side="right")
         self.note = ttk.Label(f, text="", foreground=MUTED, wraplength=380)
-        self.note.grid(row=14, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        self.note.grid(row=16, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         threading.Thread(target=lambda: ui.put(("voices", installed_voices())), daemon=True, name="voices").start()
         return f
@@ -903,8 +1486,9 @@ class Notch:
 
     def _draft(self):
         """The form's values, validated, without applying them."""
-        d = validate({k: self.v[k].get() for k in ("provider", "url", "model", "hotkey", "voice", "whisper")}
-                     | {"rate": int(self.v["rate"].get()), "buddy": bool(self.v["buddy"].get())})
+        d = validate({k: self.v[k].get() for k in ("provider", "url", "model", "hotkey", "dictate_hotkey", "voice", "whisper")}
+                     | {"rate": int(self.v["rate"].get()), "buddy": bool(self.v["buddy"].get()),
+                        "confirm_actions": bool(self.v["confirm"].get())})
         d["key"] = self.v["key"].get().strip()
         return d
 
@@ -958,6 +1542,28 @@ class Notch:
         speak(f"Hi, I'm {APP}. This is how I sound.", voice=d["voice"], rate=d["rate"])
 
 
+# ---------- typing into other apps ----------
+_typer = None
+
+def type_text(root, text):
+    """Paste text into the focused app via the clipboard, then put the user's clipboard back.
+    Pasting works in nearly every app and handles any language; typing key by key doesn't."""
+    global _typer
+    _typer = _typer or keyboard.Controller()
+    try:
+        old = root.clipboard_get()
+    except tk.TclError:  # empty, or not text (an image): nothing we can restore
+        old = None
+    root.clipboard_clear()
+    root.clipboard_append(text)
+    root.update()
+    with _typer.pressed(keyboard.Key.ctrl):
+        _typer.press("v")
+        _typer.release("v")
+    if old is not None:  # give the app a moment to read the clipboard before restoring it
+        root.after(700, lambda: (root.clipboard_clear(), root.clipboard_append(old)))
+
+
 # ---------- tray ----------
 def tray_icon():
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -989,6 +1595,7 @@ def main():
     panel = Notch(root)
     bud = buddy.Buddy(root, mic_level=lambda: mic.level, show_idle=lambda: cfg["buddy"])
     ink = buddy.Ink(root)
+    stroke_ink = buddy.Ink(root)  # the user's own circle while they ask
     tray = tray_icon()
     step_errors = [0]
 
@@ -996,14 +1603,23 @@ def main():
         if kind == "state":
             bud.set_state(data)
             panel.set_status(data)
+            if data in ("idle", "paused"):
+                stroke_ink.clear()
             if data == "listening" and panel.passive:
                 panel.collapse()
         elif kind == "reply":  # errors and other one-line replies
             ink.clear()
+            stroke_ink.clear()
             bud.say(*data, rate=cfg["rate"], paused=paused.is_set())
             panel.set_status(rest_state())
             panel.write(APP, data[0] + "\n\n")
+        elif kind == "notice_quiet":  # chat only, no bubble
+            panel.write("dim", data + "\n")
+        elif kind == "stroke":  # released: keep a real circle until the answer comes, drop a scribble
+            if data is None:
+                stroke_ink.clear()
         elif kind == "answer":
+            stroke_ink.clear()
             ink.clear()
             panel.set_status(rest_state())
             panel.write(APP, answer_text(data) + "\n\n")
@@ -1026,8 +1642,43 @@ def main():
                 start = buddy.ink_path(st["mark"], rect)[0][0]
                 bud.say(text, label, tuple(start), rate=cfg["rate"], paused=paused.is_set(), sticky=True)
                 ink.add(st["mark"], rect, delay=bud.flight[4] if bud.flight else 0.0)
+        elif kind == "type":  # dictation: paste into whatever app has focus
+            type_text(root, data)
+            panel.set_status(rest_state())
+            bud.set_state(rest_state())
+            panel.write("dim", f"Typed: {data}\n")
         elif kind == "done":
             bud.finish()
+        elif kind == "act_preview":
+            act, rect, confirm = data
+            ink.clear()
+            hint = "Press Enter to do this, Esc to stop" if confirm else "Doing this now. Esc or a mouse move stops me"
+            text = act["say"] or describe(act) + "."
+            if rect:
+                mark = "box" if act["action"] == "type" else "circle"
+                start = buddy.ink_path(mark, rect)[0][0]
+                bud.say(text, hint, tuple(start), rate=cfg["rate"], sticky=True)
+                ink.add(mark, rect, delay=bud.flight[4] if bud.flight else 0.0)
+            else:
+                bud.say(text, hint, rate=cfg["rate"], sticky=True)
+            bud.set_state("acting")
+            panel.set_status("acting")
+            panel.write("dim", f"Next: {describe(act)}\n")
+        elif kind == "memory":
+            added, removed = data
+            panel.refresh_memory()
+            for t in added:
+                panel.write("dim", f"Remembered: {t}\n")
+            for t in removed:
+                panel.write("dim", f"Forgot: {t}\n")
+        elif kind == "act_clear":
+            ink.clear()
+        elif kind == "act_end":
+            summary, done = data
+            ink.clear()
+            panel.set_status(rest_state())
+            bud.say(summary, rate=cfg["rate"], paused=paused.is_set())
+            panel.write(APP, summary + "\n" + "".join(f"  {i}. {d}\n" for i, d in enumerate(done, 1)) + "\n")
         elif kind == "notice":  # app messages: bubble + chat, never spoken
             bud.say(data, paused=paused.is_set())
             panel.write("dim", data + "\n")
@@ -1062,6 +1713,15 @@ def main():
             except Exception:
                 log.exception("handling %r failed", kind)
         try:
+            if mic.recording.is_set() and mic.mode == "ask":
+                p = cursor_pos()
+                if not stroke or abs(p[0] - stroke[-1][0]) + abs(p[1] - stroke[-1][1]) > 3:
+                    stroke.append(p)
+                    if len(stroke) > 4:
+                        stroke_ink.show_stroke(stroke)
+            stroke_ink.step()
+            if int(time.perf_counter() * 4) % 2 == 0:
+                note_foreground()
             pen = ink.pen()
             if pen is not None and bud.flight is None:
                 bud.ride(pen)  # the arrow holds the pen while a mark is drawn
@@ -1081,7 +1741,9 @@ def main():
         root.after(3000, watch_mic)
 
     watch_mic()
-    keyboard.Listener(on_press=on_press, on_release=on_release, daemon=True).start()
+    listener = keyboard.Listener(on_press=on_press, on_release=on_release, daemon=True,
+                                 win32_event_filter=lambda msg, data: key_filter(listener, msg, data))
+    listener.start()
     start_worker()
     threading.Thread(target=whisper, daemon=True, name="warmup").start()
     pump()
