@@ -335,7 +335,7 @@ def test_circled_area_is_sent_outlined_and_zoomed():
     assert crop.width > 100 * 1.5  # a small area is enlarged so its text is readable
     sent = []
     real = pointy.grab_screen, pointy.chat
-    pointy.chat = lambda body, s=None: (sent.append(body), '{"say": "That is a button.", "steps": []}')[1]
+    pointy.chat = lambda body, s=None, on_say=None: (sent.append(body), '{"say": "That is a button.", "steps": []}')[1]
     big = Image.new("RGB", (3840, 2160), "white")
     try:
         pointy.grab_screen = lambda: (img, GEOM)  # 1080p: outlined screenshot only
@@ -381,6 +381,280 @@ def test_clipboard_round_trip_restores_the_users_clipboard():
     finally:
         if old is not None:
             pointy.set_clipboard_text(old)
+
+DDG_PAGE = """
+<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.python.org%2Fdownloads%2F&amp;rut=x">Download <b>Python</b> | Python.org</a>
+<a class="result__snippet" href="#">The latest version is <b>Python 3.15.2</b>.</a></div>
+<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fduckduckgo.com%2Fy.js%3Fad%3D1">An ad</a>
+<a class="result__snippet" href="#">Buy now</a></div>
+<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdevguide.python.org%2Fversions%2F">Status of Python versions</a>
+<a class="result__snippet" href="#">Supported branches &amp; end of life dates.</a></div>
+"""
+
+def test_search_results_are_parsed_and_ads_skipped():
+    results = pointy.parse_search_results(DDG_PAGE)
+    assert [r["url"] for r in results] == ["https://www.python.org/downloads/", "https://devguide.python.org/versions/"]
+    assert results[0]["title"] == "Download Python | Python.org"
+    assert results[0]["snippet"] == "The latest version is Python 3.15.2 ."
+    assert results[1]["snippet"] == "Supported branches & end of life dates."
+
+def test_page_text_keeps_content_not_menus():
+    p = pointy._Readable()
+    p.feed("<html><nav>Home About Contact Login Signup Pricing</nav><script>var x = 1;</script>"
+           "<article><h1>Python 3.15.2 released</h1><p>This is an expedited security release with many fixes.</p></article>"
+           "<footer>Copyright 2026 Python Software Foundation and all of its many lovely contributors</footer></html>")
+    text = "".join(p.parts)
+    assert "expedited security release" in text and "var x" not in text and "Signup" not in text and "Copyright" not in text
+
+def test_answer_searches_then_answers_from_results():
+    calls = []
+    def fake_ask(text, past, region=None, extra="", reuse_page=False):
+        calls.append(extra)
+        if not extra:  # first pass: the model asks for a search
+            return {"say": "Let me look that up.", "details": "", "steps": [], "act": pointy.parse_act(None),
+                    "remember": [], "forget": [], "search": "latest python version"}, GEOM
+        return {"say": "Python 3.15.2 is the latest.", "details": "", "steps": [], "act": pointy.parse_act(None),
+                "remember": [], "forget": [], "search": "again?"}, GEOM
+    real = pointy.ask, pointy.search_context, pointy.cfg["web_search"]
+    pointy.ask = fake_ask
+    pointy.search_context = lambda q: {"note": "RESULTS for " + q, "results": [
+        {"title": "Download Python", "url": "https://www.python.org/downloads/", "snippet": "3.15.2"}]}
+    pointy.cfg["web_search"] = True
+    try:
+        drain(); pointy.cancel.clear(); pointy.history.clear()
+        pointy.answer("what's the latest python version?")
+        events = drain()
+        assert len(calls) == 2 and calls[1].startswith("RESULTS for latest python version")
+        answers = [d for k, d in events if k == "answer"]
+        assert answers[0]["say"] == "Python 3.15.2 is the latest." and answers[0]["search"] == ""  # no second search
+        assert ("sources", ["1. Download Python (www.python.org)"]) in events
+        pointy.cfg["web_search"] = False  # switched off in Settings: answer without searching
+        calls.clear(); drain()
+        pointy.answer("what's the latest python version?")
+        assert len(calls) == 1 and not any(k == "sources" for k, _ in drain())
+    finally:
+        pointy.ask, pointy.search_context, pointy.cfg["web_search"] = real
+
+def test_small_context_window_trims_page_text_and_retries():
+    sizes = []
+    def small_server(body, s=None, on_say=None):
+        text = body["messages"][-1]["content"][-1]["text"]
+        sizes.append(len(text))
+        if len(text) > 3000:  # pretend: 4000 tokens of text, but the window is 4096
+            raise RuntimeError('The model server returned 400: {"error":{"message":"request (4900 tokens) exceeds '
+                               'the available context size (4096 tokens), try increasing it"}}')
+        return '{"say": "Fits now.", "steps": []}'
+    real = pointy.chat
+    pointy.chat = small_server
+    try:
+        reply, _ = pointy.ask("question", [], extra="R" * 9000)
+    finally:
+        pointy.chat = real
+    assert reply["say"] == "Fits now." and len(sizes) == 2 and sizes[1] < 3000
+    assert pointy.context_overflow("request (4263 tokens) exceeds the available context size (4096 tokens)") == (4263, 4096)
+    assert pointy.context_overflow("some other error") is None
+
+def test_speech_engine_stays_warm_and_can_be_interrupted():
+    sp = pointy.Speaker()
+    sp.volume = 0  # silent
+    try:
+        sp.warm_up()
+        never = threading.Event()
+        first = sp.say("One.", "", 0)
+        assert sp.wait(first, never)
+        t = time.perf_counter()
+        h = sp.say("Two.", "", 0)
+        assert sp.wait(h, never) and sp.started[h[2]] - t < 0.3  # no engine start-up before speaking
+        long_line = sp.say("This is a long sentence that will be stopped before it can finish speaking.", "", 0)
+        stop = threading.Event(); stop.set()
+        assert sp.wait(long_line, stop) is False  # Esc stops it
+        assert sp.proc is not None and sp.proc.poll() is None  # and a fresh engine is already starting
+    finally:
+        if sp.proc:
+            sp.proc.kill()
+
+def test_fullscreen_means_borderless_and_covering_the_screen():
+    mon = (0, 0, 1920, 1080)
+    maximised_with_hidden_taskbar = ((-8, -8, 1928, 1088), mon, 0x16CF0000)  # caption + resize frame (this PC's terminal)
+    game_or_f11_video = ((0, 0, 1920, 1080), mon, 0x96000000)                # popup, no frame
+    normal_window = ((100, 100, 900, 700), mon, 0x14CF0000)
+    assert not pointy.is_fullscreen(*maximised_with_hidden_taskbar)
+    assert pointy.is_fullscreen(*game_or_f11_video)
+    assert not pointy.is_fullscreen(*normal_window)
+    assert pointy.foreground_fullscreen() is False  # whatever is in front while tests run isn't fullscreen
+
+def test_cut_off_answers_are_repaired_never_shown_raw():
+    cut = ('{"say": "Encoders compress the input.", "details": "The decoder writes the output.", '
+           '"steps": [{"say": "Here.", "mark": "box", "label": "Diagram", "bbox_2d": [1, 1, 50, 50]}, {"say": "Now I')
+    r = pointy.parse_reply(cut)
+    assert r["say"] == "Encoders compress the input." and r["details"] == "The decoder writes the output."
+    assert [s["label"] for s in r["steps"]] == ["Diagram"]  # complete steps kept, the broken one dropped
+    for hopeless in ['{"say": "Hi th', '{"details": "x", ', '{\n  "say']:
+        say = pointy.parse_reply(hopeless)["say"]
+        assert "{" not in say and '"' not in say, say  # never code in the bubble or the voice
+    assert pointy.repair_json('noise {"a": 1} more noise') == {"a": 1}
+    assert pointy.repair_json("no json") is None
+
+def test_ollama_requests_use_its_own_api_with_big_context():
+    body = {"model": "m", "max_tokens": 9, "temperature": 0.2, "stream": False,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "r", "schema": {"type": "object"}}},
+            "messages": [{"role": "system", "content": "sys"},
+                         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}},
+                                                      {"type": "text", "text": "hi"}]}]}
+    o = pointy.to_ollama(body)
+    assert o["messages"][1] == {"role": "user", "content": "hi", "images": ["QUJD"]}
+    assert o["options"] == {"num_ctx": pointy.OLLAMA_CTX, "num_predict": 9, "temperature": 0.2}
+    assert o["format"] == {"type": "object"} and o["keep_alive"] == pointy.OLLAMA_KEEP_ALIVE
+
+FLOW = {"kind": "flow", "title": "Encoder-decoder", "nodes": [
+    {"id": "enc", "label": "Encoder", "say": "The encoder reads the input."},
+    {"id": "ctx", "label": "Context vector", "say": "It squeezes the meaning into a vector."},
+    {"id": "dec", "label": "Decoder", "say": "The decoder writes the output word by word."}],
+    "edges": [{"from": "enc", "to": "ctx", "label": ""}, {"from": "ctx", "to": "dec", "label": ""},
+              {"from": "dec", "to": "dec", "label": "repeat"}, {"from": "dec", "to": "ghost", "label": ""}], "bars": []}
+
+def test_sketches_are_validated():
+    sk = pointy.parse_sketch(FLOW)
+    assert [n["id"] for n in sk["nodes"]] == ["enc", "ctx", "dec"]
+    assert all(e["to"] != "ghost" for e in sk["edges"])  # arrows to boxes that don't exist are dropped
+    assert pointy.parse_sketch({"kind": "flow", "nodes": [{"id": "a", "label": "Only one"}]}) is None
+    assert pointy.parse_sketch({"kind": "none"}) is None and pointy.parse_sketch("draw") is None
+    bars = pointy.parse_sketch({"kind": "bars", "title": "", "bars": [
+        {"label": "A", "value": 3}, {"label": "B", "value": True}, {"label": "C", "value": -2}, {"label": "", "value": 9}]})
+    assert [(b["label"], b["value"]) for b in bars["bars"]] == [("A", 3.0), ("C", 0.0)] and bars["title"] == "Comparison"
+
+def test_sketch_is_drawn_part_by_part_while_spoken():
+    reply = pointy.parse_reply(json.dumps({"say": "Here's how it works.", "details": "", "steps": [], "sketch": FLOW}))
+    spoken = []
+    real = pointy.speak_wait
+    pointy.speak_wait = lambda text: spoken.append(text)
+    try:
+        drain(); pointy.cancel.clear()
+        pointy.present(reply, GEOM)
+    finally:
+        pointy.speak_wait = real
+    kinds = [k for k, _ in drain()]
+    assert kinds == ["answer", "sketch", "sketch_part", "sketch_part", "sketch_part", "sketch_done", "done"], kinds
+    assert spoken == ["Here's how it works.", "The encoder reads the input.",
+                      "It squeezes the meaning into a vector.", "The decoder writes the output word by word."]
+    assert "- Encoder: The encoder reads the input." in pointy.answer_text(reply)
+
+def test_sketch_layout_and_card():
+    W, H, pieces = buddy.sketch_layout(pointy.parse_sketch(FLOW), 1920)
+    assert [p["id"] for p in pieces] == ["enc", "ctx", "dec"] and W < 1920 * buddy.SS
+    xs = [p["lines"][-1][:, 0].min() for p in pieces]  # each box further right: the self-loop didn't break the row
+    assert xs == sorted(xs)
+    wide = {"kind": "flow", "title": "t", "edges": [], "bars": [],
+            "nodes": [{"id": str(i), "label": f"Step {i}", "say": ""} for i in range(6)]}
+    assert buddy.sketch_layout(wide, 1280)[0] <= 1280 * buddy.SS  # shrinks to fit a small screen
+    import tkinter as tk
+    root = tk.Tk(); root.withdraw()
+    try:
+        sk = buddy.Sketch(root)
+        sk.start(pointy.parse_sketch({"kind": "bars", "title": "t", "bars": [{"label": "a", "value": 1}, {"label": "b", "value": 2}]}))
+        frame = sk.render(time.perf_counter() + 5)
+        assert frame.getpixel((frame.width // 2, frame.height - 40))[3] >= 250  # a solid card, no see-through holes
+    finally:
+        root.destroy()
+
+import tasks
+
+def test_task_files_stay_in_their_folder():
+    assert tasks.safe_name("../../Windows/system32/evil.exe") == "evil.exe.md"
+    assert tasks.safe_name("C:\\Users\\vansh\\report.md") == "report.md"
+    assert tasks.safe_name("table.csv") == "table.csv" and tasks.safe_name("") == "notes.md"
+
+def test_background_task_researches_writes_and_finishes():
+    steps = iter([
+        '{"thought": "Look it up.", "tool": "search", "query": "best local vision models", "url": "", "name": "", "content": "", "summary": ""}',
+        '{"thought": "Read the top one.", "tool": "read_url", "url": "https://example.com/models", "query": "", "name": "", "content": "", "summary": ""}',
+        'not json at all',  # a confused turn: it gets told to answer with JSON and carries on
+        '{"thought": "Save it.", "tool": "write_file", "name": "../report.md", "content": "# Models\\n- Qwen3-VL", "query": "", "url": "", "summary": ""}',
+        '{"thought": "Done.", "tool": "finish", "summary": "Wrote report.md: Qwen3-VL is the best fit.", "query": "", "url": "", "name": "", "content": ""}',
+    ])
+    seen, progress = [], []
+    def fake_chat(body, s=None):
+        seen.append(body["messages"][-1]["content"])
+        return next(steps)
+    with tempfile.TemporaryDirectory() as d:
+        result = tasks.run_task("Compare local vision models", d, fake_chat,
+                                search=lambda q: [{"title": "Models", "url": "https://example.com/models", "snippet": "Qwen3-VL"}],
+                                fetch=lambda u: "Qwen3-VL points accurately.", parse=pointy.repair_json,
+                                progress=progress.append, stop=threading.Event(), model="m")
+        assert result["ok"] and result["files"] == ["report.md"] and "Qwen3-VL" in result["summary"]
+        assert (Path(d) / "report.md").read_text(encoding="utf-8") == "# Models\n- Qwen3-VL"
+        assert not (Path(d).parent / "report.md").exists()  # "../report.md" stayed inside the task folder
+    assert progress == ['Searching "best local vision models"', "Reading https://example.com/models", "Writing report.md"]
+    assert any("Qwen3-VL points accurately." in m for m in seen) and any("only the JSON" in m for m in seen)
+
+def test_background_task_can_be_stopped():
+    stop = threading.Event()
+    def chat_then_stop(body, s=None):
+        stop.set()  # the user clicks "Stop task" while it's working
+        return '{"thought": "", "tool": "list_files", "query": "", "url": "", "name": "", "content": "", "summary": ""}'
+    with tempfile.TemporaryDirectory() as d:
+        result = tasks.run_task("x", d, chat_then_stop, lambda q: [], lambda u: "", pointy.repair_json,
+                                lambda line: None, stop, "m")
+    assert not result["ok"] and result["summary"].startswith("Stopped") and result["turns"] == 1
+
+def test_answer_hands_bigger_jobs_to_the_background():
+    real = pointy.ask
+    pointy.ask = lambda text, past, region=None, extra="", reuse_page=False: (
+        {"say": "On it, I'll let you know.", "details": "", "steps": [], "act": pointy.parse_act(None), "remember": [],
+         "forget": [], "search": "", "sketch": None, "task": "Research local vision models and write report.md"}, GEOM)
+    real_jobs, pointy.task_jobs = pointy.task_jobs, queue.Queue()  # the real task thread never sees this job
+    try:
+        pointy.answer("research local vision models and write me a report")
+        assert pointy.task_jobs.get_nowait() == "Research local vision models and write report.md"
+    finally:
+        pointy.ask, pointy.task_jobs = real, real_jobs
+
+class SlowOllama(BaseHTTPRequestHandler):
+    """Streams an answer in pieces, 0.3 s apart, like a real model writing it."""
+    PIECES = ['{"say": "Encoders read', ' the input.", "details": "', "Long explanation " * 30,
+              '", "steps": [{"say": "Click Save.", "mark": "circle", "label": "Save", "bbox_2d": [1, 1, 50, 50]}]}']
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"version": "test"}')
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200); self.end_headers()
+        for i, piece in enumerate(self.PIECES):
+            time.sleep(0.3)
+            done = i == len(self.PIECES) - 1
+            self.wfile.write((json.dumps({"message": {"content": piece}, "done": done}) + "\n").encode())
+            self.wfile.flush()
+    def log_message(self, *a): pass
+
+def test_speaking_starts_before_the_answer_is_finished():
+    slow = HTTPServer(("127.0.0.1", 0), SlowOllama)
+    threading.Thread(target=slow.serve_forever, daemon=True).start()
+    s = {"url": f"http://127.0.0.1:{slow.server_port}/v1", "key": ""}
+    heard = []
+    t0 = time.perf_counter()
+    text = pointy.chat({"model": "m", "messages": [{"role": "user", "content": "hi"}]}, s,
+                       on_say=lambda line: heard.append((line, time.perf_counter() - t0)))
+    total = time.perf_counter() - t0
+    slow.shutdown()
+    assert heard and heard[0][0] == "Encoders read the input."
+    assert heard[0][1] < total - 0.5, (heard, total)  # spoken ~0.6 s in, the full answer took ~1.2 s
+    assert pointy.parse_reply(text)["steps"][0]["label"] == "Save"  # and the whole answer still arrives
+
+def test_the_early_line_is_not_spoken_twice():
+    said = []
+    real = pointy.speak, pointy.speaker.wait, pointy.speak_wait
+    pointy.speak = lambda text, *a, **k: (said.append(text), ("handle", text))[1]
+    pointy.speaker.wait = lambda handle, stop: True
+    pointy.speak_wait = lambda text: said.append(text) if text else None
+    try:
+        drain(); pointy.cancel.clear()
+        pointy.early["text"] = pointy.early["handle"] = None
+        pointy.say_early("Click the blue Save button.")
+        reply = pointy.parse_reply(json.dumps({"say": "Click the blue Save button.", "steps": [
+            {"say": "Click the blue Save button to keep your changes.", "mark": "circle", "label": "Save", "bbox_2d": [1, 1, 9, 9]}]}))
+        pointy.present(reply, GEOM)
+    finally:
+        pointy.speak, pointy.speaker.wait, pointy.speak_wait = real
+    assert said == ["Click the blue Save button."], said  # said once, early; never repeated
 
 def test_privacy_note():
     assert "stay on this PC" in pointy.privacy_note("http://localhost:11434/v1")

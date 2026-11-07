@@ -8,15 +8,19 @@ You can change the shortcut in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 o
 - **Answer questions about what's on your screen**: "what does this error mean?", "where's the export button?", "summarize this page".
 - **Dictate anywhere**: hold **Ctrl + Alt**, speak, and let go. What you said is typed into whatever app you're in (email, chat, documents). Your clipboard is put back afterwards.
 - **Do things for you**: ask it to *do* something ("click Save", "open Settings and turn on dark mode") and it works one action at a time: click, type, press keys or scroll, then looks at the screen again before the next one. By default it circles each action first and waits: **Enter** does it, **Esc** stops (those two keys don't reach your app while it waits). Turn off "Ask before each action" in Settings for auto mode: each action shows for 1.5 s, and pressing Esc or moving your mouse stops it. It stops after 12 actions, stops if it repeats itself, and never types passwords or payment details. Pointy's own windows are hidden from its screenshots.
+- **Web search**: when a question needs facts that aren't on your screen (latest versions, prices, news, anything recent), the model asks for a search. Pointy looks it up on DuckDuckGo (no key needed), reads the top two pages, answers, and lists its sources in the chat. Only the search words go to DuckDuckGo, never your screenshot. Turn it off in Settings.
 - **Read the whole page**: for questions like "summarise this", "explain this article" or "read the whole page", Pointy copies the full text of the window you're working in (select all + copy, then your clipboard is put back), so it can answer about parts scrolled out of view. This only runs in browsers (Chrome, Edge, Firefox, Brave, Opera, Vivaldi), Word, Notepad and PDF readers. It never runs in terminals or unknown apps, and never if it can't bring your window to the front. The screenshot is taken first, and afterwards the page stays highlighted until you click.
 - **Circle to ask**: while holding Ctrl + Shift to ask, loop your mouse around something ("what is this?") and a marigold line follows it. Pointy sends the screenshot with your circle outlined, so it knows exactly what you mean. On big screens (wider than about 2000 px) it also sends a sharp zoomed-in crop, so small text stays readable. Ordinary mouse movement while you talk doesn't count.
 - **Remember you**: tell it lasting facts ("remember that I work at Webvoltz", "I prefer short answers") and it uses them in every answer. "Forget that…" removes a memory. The **Memory** tab in the notch lists everything it remembers, with a Forget link on each one. Memories are stored in `%APPDATA%\Pointy\memory.json` and sent to your model server with each question. It never stores passwords or card numbers.
+- **Background tasks**: hand off a bigger job ("research the best local vision models and write me a report", "make a spreadsheet comparing these laptops") and keep working while Pointy does it. A worker searches the web, reads pages, and saves `.md` reports or `.csv` spreadsheets (they open in Excel) into `Documents\Pointy\Tasks\<date> <job>\`. Progress shows in the chat with a **Stop task** link; when it's done Pointy tells you, and the chat has an **Open folder** link. The worker can only search, read web pages, and write files in its own folder: no programs, no other files on your PC. One task runs at a time; others wait their turn.
+- **Starts talking sooner**: answers are streamed, so Pointy starts speaking as soon as the first spoken line is written, while the model is still writing the explanation, steps or drawing.
+- **Explain with a drawing**: ask how something works, or ask for a diagram or chart ("explain encoder-decoder models with a drawing"), and Pointy sketches it on an ink-blue card in the middle of the screen. A **flow** has 2–6 boxes joined by arrows, and each box is drawn while the voice explains that part, with the arrow holding the pen. A **bar chart** compares 2–8 numbers. The card stays up for about 20 s afterwards, and Esc or your next question clears it. It can't be clicked and is hidden from Pointy's own screenshots.
 - **Draw on your screen**: answers can come with up to 5 steps. For each step the arrow flies over and draws a hand-drawn **circle**, **box**, **underline** or **arrow** around the right thing while it speaks that step. The drawing fades when the answer ends. Press Esc, or start a new question, to stop it.
 - **Point at things**: the marigold arrow flies along a curve to the button or menu it's describing, lands with a ripple, and opens a bubble. The words appear in time with the voice. Press **Esc** to cancel a question that's still thinking, or to dismiss an answer.
 - **Talk back** in a Windows voice. You can pick the voice and speed.
 - **Take typed questions** in the notch's Chat tab, which helps when you can't talk out loud.
 - **Remember the last few exchanges**, so follow-ups like "and then what?" work.
-- **Live in a notch at the top center of the screen**: a small pill shows the status (Ready, Listening, Thinking, Paused). Click it to expand into Chat and Settings. Click anywhere else, press Esc, or use the chevron to fold it back. The tray menu has Open, **Pause listening** and Quit.
+- **Live in a notch at the top center of the screen**: a small pill shows the status (Ready, Listening, Thinking, Paused). Click it to expand into Chat, Memory and Settings. Click anywhere else, press Esc, or use the chevron to fold it back. It never opens by itself: when an answer comes with a full written explanation, the pill says "Full answer ready: click to read". It hides while a fullscreen game, video or slideshow is in front. Starting Pointy a second time just opens the running one's notch. The tray menu has Open, **Pause listening** and Quit.
 
 The arrow is marigold when ready and shows a coral ring that moves with your voice while listening. A bubble of dots means it's thinking, and it turns grey when paused.
 
@@ -51,6 +55,20 @@ Settings are saved in `%APPDATA%\Pointy\config.json`.
 
 ## Privacy
 Every question sends a screenshot of your main screen to the server you chose. With a local server it never leaves your PC. The Settings tab shows where screenshots go for the current server.
+
+## Which computer runs the model
+Pointy's instructions are now about 1,400 tokens, plus a screenshot, per question. A GPU (or an Apple Silicon Mac) answers in about 10 s. A 4-core laptop CPU is too slow: even a 2B model doesn't finish within Pointy's 5-minute limit. Use a GPU machine over your network or a tunnel, or an online model.
+
+## Model server tips
+- **Keep the model loaded:** by default Ollama unloads a model after 5 idle minutes, and reloading takes several seconds. Set `OLLAMA_KEEP_ALIVE=1h` (or `-1` for always) on the server.
+- **Warm-up:** when you start holding Ctrl + Shift, Pointy sends a tiny request so the server loads the model and caches Pointy's instructions (its KV cache) while you're still talking. Measured: a cold model went from 17.2 s to 11.0 s per answer, the same as a warm one.
+
+## Model context size
+Page reading and web search add a lot of text to a question. Ollama's default context window (4,096 tokens) is too small for that, so Pointy trims the extra text to fit and says so in the chat. For full answers, start Ollama on the model server with a bigger window:
+```
+OLLAMA_CONTEXT_LENGTH=16384 ollama serve
+```
+(On Windows: `setx OLLAMA_CONTEXT_LENGTH 16384`, then restart Ollama. An 8B model at 16K needs about 2 GB more memory.)
 
 ## Speech model
 Settings → Speech model. `small.en` is the default (about 6 s for a 7 s question on a 4-core laptop CPU). Use `small` or `medium` if you mix Hindi or another language into your English; they translate what you say into English for the model. `base.en` is faster but mishears more.

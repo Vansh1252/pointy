@@ -20,7 +20,10 @@ import urllib.error, urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import ttk
-from urllib.parse import urlparse
+from concurrent.futures import ThreadPoolExecutor
+from html import unescape
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import keyring, mss, numpy as np, pystray, sounddevice as sd, sv_ttk
 from PIL import Image, ImageDraw
@@ -28,6 +31,7 @@ from pynput import keyboard
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)  # tk + mss both in physical pixels
 import buddy  # noqa: E402  (must load after DPI awareness is set)
+import tasks  # noqa: E402
 
 APP = "Pointy"
 RATE = 16000
@@ -68,12 +72,14 @@ WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "small", "medium
 RATE_RANGE = (-5, 5)
 
 NL = "\n"
+BSL = "\\"
 DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b-instruct",
             "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "", "rate": 0, "whisper": "small.en", "buddy": True,
-            "confirm_actions": True}
+            "confirm_actions": True, "web_search": True}
 
 MARKS = ("circle", "box", "arrow", "underline", "point", "none")
 MAX_STEPS = 5
+MAX_NODES, MAX_BARS = 6, 8  # sketches: boxes in a flow, bars in a chart
 ACTIONS = ("click", "double_click", "right_click", "type", "key", "scroll_down", "scroll_up")
 POINTER_ACTIONS = ("click", "double_click", "right_click")  # these need a place on screen
 MAX_ACTIONS = 12  # per task, so a confused model can't click around forever
@@ -84,9 +90,12 @@ You get a screenshot of their screen and what they just said. You can draw on th
 Reply with ONLY a JSON object:
 {"say": str, "details": str, "steps": [{"say": str, "mark": str, "label": str, "bbox_2d": [x1, y1, x2, y2]}],
  "act": {"action": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str},
- "remember": [str], "forget": [int]}
+ "remember": [str], "forget": [int], "search": str,
+ "sketch": {"kind": str, "title": str, "nodes": [{"id": str, "label": str, "say": str}],
+            "edges": [{"from": str, "to": str, "label": str}], "bars": [{"label": str, "value": number}]}}
 
-- "say": your spoken answer: 1-3 sentences of plain speech (no markdown, no lists). It is read aloud, so
+- "say": your spoken answer: 1-3 sentences of plain speech (no markdown, no lists). Answer directly; never
+  announce what you are about to do ("I'll explain..."). It is read aloud, so
   keep it short and give the gist.
 - "details": a written answer shown in a panel, for questions that need more than a sentence or two:
   explain, summarise, compare, teach, review, "what does this mean", "help me understand". Read the
@@ -120,7 +129,24 @@ Never type passwords or payment details, and never act unless the user asked you
   or tell you a lasting fact about themselves (name, job, projects, preferences, people they work with).
   One fact per item, so each can be forgotten on its own ("User's name is Vansh." and "Vansh is
   building Pointy." are two items). At most 2. Never passwords, card numbers, codes or other secrets. Usually [].
-- "forget": ids of remembered facts the user asks you to forget or that they just corrected. Usually []."""
+- "forget": ids of remembered facts the user asks you to forget or that they just corrected. Usually [].
+- "search": a short web search query when the answer needs facts that are not on the screen and that you
+  can't be sure of (news, prices, latest versions, opening hours, people, anything recent), or when the
+  user asks you to look something up. You will then get the results and answer again. Otherwise "".
+  When you search, keep "say" to a short holding line like "Let me look that up." and leave steps empty.
+- "sketch": a simple drawing Pointy sketches on screen to explain an idea, for when the user asks for a
+  drawing, diagram, chart or picture, or asks how something works or flows. Steps can only mark things
+  already on screen; a sketch draws something new.
+  kind "flow": 2-6 boxes for the parts of a process, system or idea. Each node has a short "id", a "label"
+  of 1-3 words, and "say": one spoken sentence explaining that part (said while its box is drawn).
+  "edges" connect ids with arrows ("label" 1-3 words or ""); leave edges [] for a simple left-to-right chain.
+  kind "bars": compare 2-8 numbers ("bars": label + value). Only use numbers from the screen or that you know.
+  "title" names the drawing in a few words. When sketching, "say" introduces it in one sentence and the
+  node sentences do the explaining. Otherwise {"kind": "none", "title": "", "nodes": [], "edges": [], "bars": []}.
+- "task": for a bigger job that takes research or makes a file - a report, a write-up, a comparison, a list,
+  a table or spreadsheet - or anything the user says to do "in the background": restate the job clearly in
+  one or two sentences (what to find out, what file to make). A background worker does it while the user
+  carries on, and reports back. "say" tells them you're on it. Otherwise ""."""
 
 SCHEMA = {
     "type": "object",
@@ -129,6 +155,29 @@ SCHEMA = {
         "details": {"type": "string"},
         "remember": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
         "forget": {"type": "array", "items": {"type": "integer"}},
+        "search": {"type": "string"},
+        "task": {"type": "string"},
+        "sketch": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["none", "flow", "bars"]},
+                "title": {"type": "string"},
+                "nodes": {"type": "array", "maxItems": MAX_NODES, "items": {
+                    "type": "object",
+                    "properties": {"id": {"type": "string"}, "label": {"type": "string"}, "say": {"type": "string"}},
+                    "required": ["id", "label", "say"], "additionalProperties": False}},
+                "edges": {"type": "array", "maxItems": 10, "items": {
+                    "type": "object",
+                    "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}},
+                    "required": ["from", "to", "label"], "additionalProperties": False}},
+                "bars": {"type": "array", "maxItems": MAX_BARS, "items": {
+                    "type": "object",
+                    "properties": {"label": {"type": "string"}, "value": {"type": "number"}},
+                    "required": ["label", "value"], "additionalProperties": False}},
+            },
+            "required": ["kind", "title", "nodes", "edges", "bars"],
+            "additionalProperties": False,
+        },
         "act": {
             "type": "object",
             "properties": {
@@ -152,7 +201,7 @@ SCHEMA = {
             "additionalProperties": False,
         }},
     },
-    "required": ["say", "details", "steps", "act", "remember", "forget"],
+    "required": ["say", "details", "steps", "act", "remember", "forget", "search", "sketch", "task"],
     "additionalProperties": False,
 }
 OPTIONAL_PARAMS = ("response_format", "temperature", "max_tokens")  # some servers/models reject these
@@ -195,6 +244,8 @@ def validate(raw):
     rate = raw.get("rate")
     if isinstance(rate, (int, float)) and not isinstance(rate, bool):
         c["rate"] = int(min(max(rate, RATE_RANGE[0]), RATE_RANGE[1]))
+    if isinstance(raw.get("web_search"), bool):
+        c["web_search"] = raw["web_search"]
     if isinstance(raw.get("confirm_actions"), bool):
         c["confirm_actions"] = raw["confirm_actions"]
     if isinstance(raw.get("buddy"), bool):
@@ -370,19 +421,61 @@ def _box(v):
     y1, y2 = sorted((y1, y2))
     return (x1, y1, x2, y2) if x2 - x1 >= 1 and y2 - y1 >= 1 else None
 
+def repair_json(raw):
+    """Parse a JSON object even if the model's answer was cut off: keep every complete member and close
+    whatever is still open. Returns a dict, or None if there's no object at all."""
+    start = raw.find("{")
+    if start < 0:
+        return None
+    s = raw[start:]
+    try:
+        return json.loads(s[:s.rfind("}") + 1])
+    except (json.JSONDecodeError, ValueError):
+        pass
+    stack, in_str, esc, last_cut = [], False, False, None
+    for i, ch in enumerate(s):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == BSL:
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+            if not stack:  # the object closed: anything after it is noise
+                try:
+                    return json.loads(s[:i + 1])
+                except json.JSONDecodeError:
+                    break
+        elif ch == ",":
+            last_cut = (i, list(stack))  # everything before this comma is complete
+    if last_cut is None:
+        return None
+    i, open_ = last_cut
+    try:
+        return json.loads(s[:i] + "".join(reversed(open_)))
+    except json.JSONDecodeError:
+        return None
+
 def parse_reply(raw):
     """Normalise whatever the model sent into {"say": str, "steps": [{say, mark, label, box}]}.
-    Small local models sometimes wrap JSON in prose/```; grab the first {...}."""
-    m = re.search(r"\{.*\}", raw, re.S)
-    try:
-        r = json.loads(m.group(0)) if m else {}
-    except json.JSONDecodeError:
-        r = {}
+    Small local models sometimes wrap JSON in prose/```, or get cut off; never show raw JSON to the user."""
+    r = repair_json(raw) or {}
     if not isinstance(r, dict) or not isinstance(r.get("say"), str):
         text = raw.strip()
+        if text.startswith("{") or '"say"' in text:  # broken JSON: don't read code out loud
+            m = re.search(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+            text = json.loads(f'"{m.group(1)}"') if m else "That answer came back broken. Please ask again."
         return {"say": text[:400] or "I didn't get an answer. Try asking again.",
                 "details": text if len(text) > 400 else "", "steps": [], "act": parse_act(None),
-                "remember": [], "forget": []}
+                "remember": [], "forget": [], "search": "", "sketch": None, "task": ""}
     steps = []
     raw_steps = r.get("steps") if isinstance(r.get("steps"), list) else []
     if not raw_steps and r.get("point_x") is not None:  # older single-point format
@@ -408,7 +501,41 @@ def parse_reply(raw):
     keep = [t.strip() for t in r.get("remember") or [] if isinstance(t, str) and t.strip()][:2]
     drop = [i for i in r.get("forget") or [] if isinstance(i, int) and not isinstance(i, bool)]
     return {"say": intro, "details": details.strip()[:4000], "steps": steps, "act": parse_act(r.get("act")),
-            "remember": keep, "forget": drop}
+            "remember": keep, "forget": drop,
+            "search": r["search"].strip()[:200] if isinstance(r.get("search"), str) else "",
+            "sketch": parse_sketch(r.get("sketch")),
+            "task": r["task"].strip()[:500] if isinstance(r.get("task"), str) else ""}
+
+def parse_sketch(k):
+    """A drawable sketch, or None. Flows need 2+ boxes with labels; charts need 2+ real numbers."""
+    if not isinstance(k, dict) or k.get("kind") not in ("flow", "bars"):
+        return None
+    text = lambda v, n: v.strip()[:n] if isinstance(v, str) else ""
+    title = text(k.get("title"), 60) or ("How it works" if k["kind"] == "flow" else "Comparison")
+    if k["kind"] == "flow":
+        nodes, seen = [], set()
+        for i, n in enumerate(k.get("nodes") or []):
+            if not isinstance(n, dict) or not text(n.get("label"), 30):
+                continue
+            nid = text(n.get("id"), 20) or f"n{i}"
+            if nid in seen:
+                nid = f"{nid}{i}"
+            seen.add(nid)
+            nodes.append({"id": nid, "label": text(n.get("label"), 30), "say": text(n.get("say"), 200)})
+        nodes = nodes[:MAX_NODES]
+        if len(nodes) < 2:
+            return None
+        ids = {n["id"] for n in nodes}
+        edges = [{"from": e["from"], "to": e["to"], "label": text(e.get("label"), 24)}
+                 for e in k.get("edges") or [] if isinstance(e, dict) and e.get("from") in ids and e.get("to") in ids]
+        return {"kind": "flow", "title": title, "nodes": nodes, "edges": edges[:10], "bars": []}
+    bars = [{"label": text(b.get("label"), 14), "value": max(0.0, float(b["value"]))}
+            for b in k.get("bars") or []
+            if isinstance(b, dict) and isinstance(b.get("value"), (int, float)) and not isinstance(b.get("value"), bool)
+            and text(b.get("label"), 14)][:MAX_BARS]
+    if len(bars) < 2:
+        return None
+    return {"kind": "bars", "title": title, "nodes": [], "edges": [], "bars": bars}
 
 def parse_act(a, allowed=ACTIONS):
     """One action from the model, cleaned up. Unknown actions become "none"."""
@@ -436,6 +563,11 @@ def to_rect(box, geom):
 def answer_text(reply):
     """The whole answer as plain text, for the chat log and the conversation history."""
     lines = [reply["say"]] if reply["say"] else []
+    sk = reply.get("sketch")
+    if sk and sk["kind"] == "flow":
+        lines += [f"- {n['label']}: {n['say']}" if n["say"] else f"- {n['label']}" for n in sk["nodes"]]
+    elif sk:
+        lines += [f"- {b['label']}: {b['value']:g}" for b in sk["bars"]]
     if reply.get("details"):
         lines += ["", reply["details"], ""]
     many = len(reply["steps"]) > 1
@@ -455,22 +587,186 @@ def request(path, body=None, s=None):
     except urllib.error.URLError as e:
         raise RuntimeError(f"Can't reach {s['url']}. Is the server running? ({e.reason})") from None
 
-def chat(body, s=None):
+OLLAMA_CTX = 16384       # tokens: room for the instructions, a screenshot, page text or search results, and the answer
+OLLAMA_KEEP_ALIVE = "30m"  # keep the model loaded between questions (Ollama's default unloads it after 5 minutes)
+_is_ollama = {}
+
+def is_ollama(s):
+    """Ollama's OpenAI-style /v1 ignores context size and keep-alive, so for Ollama we use its own /api/chat."""
+    url = s["url"].rstrip("/")
+    if url not in _is_ollama:
+        base = url[:-3] if url.endswith("/v1") else url
+        try:
+            with urllib.request.urlopen(base + "/api/version", timeout=5) as r:
+                _is_ollama[url] = "version" in json.load(r)
+        except Exception:
+            _is_ollama[url] = False
+    return _is_ollama[url]
+
+def to_ollama(body):
+    """An OpenAI-style chat body -> Ollama's /api/chat body (images move to an "images" list)."""
+    msgs = []
+    for m in body["messages"]:
+        c = m["content"]
+        if isinstance(c, list):
+            text = NL.join(p["text"] for p in c if p.get("type") == "text")
+            images = [p["image_url"]["url"].split(",", 1)[1] for p in c if p.get("type") == "image_url"]
+            msgs.append({"role": m["role"], "content": text, **({"images": images} if images else {})})
+        else:
+            msgs.append({"role": m["role"], "content": c})
+    out = {"model": body["model"], "messages": msgs, "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE,
+           "options": {"num_ctx": OLLAMA_CTX}}
+    if "max_tokens" in body:
+        out["options"]["num_predict"] = body["max_tokens"]
+    if "temperature" in body:
+        out["options"]["temperature"] = body["temperature"]
+    schema = ((body.get("response_format") or {}).get("json_schema") or {}).get("schema")
+    if schema:
+        out["format"] = schema
+    return out
+
+SAY_DONE = re.compile(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+def _stream_lines(url, payload, s):
+    key = s.get("key") or api_key(s["url"]) or "local"
+    req = urllib.request.Request(url, json.dumps(payload).encode(),
+                                 {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            for line in resp:
+                line = line.decode("utf-8", "replace").strip()
+                if line:
+                    yield line
+    except urllib.error.HTTPError:
+        raise
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Can't reach {s['url']}. Is the server running? ({e.reason})") from None
+
+def _streamed(chunks, on_say):
+    """Join streamed text; call on_say(text) once, the moment the "say" value is complete."""
+    text, said = "", False
+    for piece in chunks:
+        text += piece
+        if not said:
+            m = SAY_DONE.search(text)
+            if m:
+                said = True
+                try:
+                    spoken = json.loads(f'"{m.group(1)}"').strip()
+                except json.JSONDecodeError:
+                    spoken = ""
+                if spoken:
+                    on_say(spoken)
+    return text
+
+def chat(body, s=None, on_say=None):
+    """Send a chat request; returns the model's text. With on_say, the answer is streamed and on_say gets
+    the spoken line as soon as it's complete, so speaking can start while the model writes the rest."""
     s = s or cfg
     try:
-        return request("/chat/completions", body, s)["choices"][0]["message"]["content"] or ""
+        if is_ollama(s):
+            base = s["url"].rstrip("/")
+            base = base[:-3] if base.endswith("/v1") else base
+            if on_say:
+                def pieces():
+                    for line in _stream_lines(base + "/api/chat", {**to_ollama(body), "stream": True}, s):
+                        r = json.loads(line)
+                        if r.get("error"):
+                            raise RuntimeError(f"The model server said: {r['error']}")
+                        if r.get("done_reason") == "length":
+                            log.warning("the answer hit its length limit and was cut off")
+                        yield (r.get("message") or {}).get("content") or ""
+                return _streamed(pieces(), on_say)
+            r = request("/api/chat", to_ollama(body), {**s, "url": base})
+            if r.get("done_reason") == "length":
+                log.warning("the answer hit its length limit and was cut off")
+            return (r.get("message") or {}).get("content") or ""
+        if on_say:
+            def pieces():
+                plain = []  # some servers ignore "stream" and send one normal reply: collect it instead
+                for line in _stream_lines(s["url"].rstrip("/") + "/chat/completions", {**body, "stream": True}, s):
+                    if line == "data: [DONE]":
+                        continue
+                    if line.startswith("data:"):
+                        choice = (json.loads(line[5:]).get("choices") or [{}])[0]
+                        yield (choice.get("delta") or {}).get("content") or ""
+                    else:
+                        plain.append(line)
+                if plain:
+                    choice = (json.loads(NL.join(plain)).get("choices") or [{}])[0]
+                    yield (choice.get("message") or {}).get("content") or ""
+            return _streamed(pieces(), on_say)
+        r = request("/chat/completions", body, s)
+        if r["choices"][0].get("finish_reason") == "length":
+            log.warning("the answer hit its length limit and was cut off")
+        return r["choices"][0]["message"]["content"] or ""
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
         stripped = {k: v for k, v in body.items() if k not in OPTIONAL_PARAMS}
         if e.code in (400, 422) and stripped != body:
             log.info("server rejected optional params (%s); retrying without them", detail)
-            return chat(stripped, s)  # the prompt still asks for JSON
-        raise RuntimeError(f"The model server returned {e.code}: {detail}") from None
+            return chat(stripped, s, on_say)  # the prompt still asks for JSON
+        if e.code == 404:
+            raise RuntimeError(f"The model server answered 404: either the model \"{body.get('model')}\" isn't on it "
+                               "(check Settings), or the server or tunnel just went offline.") from None
+        hint = (" Start Ollama with OLLAMA_CONTEXT_LENGTH=16384 (or bigger) to fix this."
+                if "context size" in detail else "")
+        raise RuntimeError(f"The model server returned {e.code}: {detail}{hint}") from None
+
+def context_overflow(message):
+    """(prompt tokens, context size) when a server says the request is too big for its context window."""
+    m = re.search(r"request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)", message)
+    return (int(m[1]), int(m[2])) if m else None
 
 def list_models(s=None):
     return sorted(m["id"] for m in request("/models", s=s).get("data") or [])  # Ollama sends null when empty
 
-def ask(text, past, region=None):
+last_page = [None]  # the page text read for this question, reused by the follow-up after a search
+early = {"text": None, "handle": None}  # the spoken line, if speaking already started while streaming
+
+def say_early(text):
+    """Called mid-stream: start speaking the answer's first line right away."""
+    if cancel.is_set():
+        return
+    early["text"], early["handle"] = text, speak(text)
+    ui.put(("say_early", text))
+
+def _same_line(a, b):
+    a, b = (a or "").lower().rstrip(".! "), (b or "").lower().rstrip(".! ")
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+def say_once(text):
+    """Speak a line and wait, unless it's the line that streaming already started speaking."""
+    if early["text"] and _same_line(early["text"], text):
+        handle = early["handle"]
+        early["text"] = early["handle"] = None
+        speaker.wait(handle, cancel)
+        return
+    speak_wait(text)
+_warm = {"at": 0.0, "busy": False}
+
+def prewarm(force=False):
+    """Load the model and cache the instructions on the server while the user is still talking.
+    Ollama (like llama.cpp) reuses its KV cache when a request starts the same way as the last one, and every
+    Pointy request starts with the same system prompt, so a tiny request now makes the real one faster.
+    At most once a minute, in the background, and quietly: a failure here just means no head start."""
+    if _warm["busy"] or (not force and time.monotonic() - _warm["at"] < 60):
+        return
+    _warm["busy"], _warm["at"] = True, time.monotonic()
+    def run():
+        t = time.perf_counter()
+        try:
+            chat({"model": cfg["model"], "max_tokens": 1, "stream": False,
+                  "messages": [{"role": "system", "content": SYSTEM + memory_prompt()},
+                               {"role": "user", "content": "Ready?"}]})
+            log.info("model warmed up in %.1fs", time.perf_counter() - t)
+        except Exception as e:
+            log.info("warm-up skipped: %s", e)
+        finally:
+            _warm["busy"] = False
+    threading.Thread(target=run, daemon=True, name="prewarm").start()
+
+def ask(text, past, region=None, extra="", reuse_page=False):
     if region:
         img, geom = grab_screen()
         full, crop = region_images(img, geom, region)
@@ -482,24 +778,49 @@ def ask(text, past, region=None):
     else:
         b64, geom = screenshot()
         images = [b64]
-    if wants_page(text):  # after the screenshot, so the select-all highlight never shows in it
-        page = read_page()
+    early["text"] = early["handle"] = None
+    context = ""  # page text and search results: the part we can trim if the model's context is small
+    if reuse_page:
+        if last_page[0]:
+            context += page_note(last_page[0])
+    elif wants_page(text):  # after the screenshot, so the select-all highlight never shows in it
+        last_page[0] = page = read_page()
         if page:
-            text += page_note(page)
+            context += page_note(page)
             ui.put(("notice_quiet", f"Read the whole page ({len(page.split())} words)."))
-    user = {"role": "user", "content": [
-        *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{im}"}} for im in images),
-        {"type": "text", "text": text},
-    ]}
+    else:
+        last_page[0] = None
+    context += extra
     t = time.perf_counter()
-    raw = chat({
-        "model": cfg["model"],
-        "messages": [{"role": "system", "content": SYSTEM + memory_prompt()}, *past, user],
-        "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": SCHEMA}},
-        "temperature": 0.2,
-        "max_tokens": 1500,  # room for a written answer + 5 steps; stops a rambling model running for minutes
-        "stream": False,
-    })
+    for attempt in range(2):
+        user = {"role": "user", "content": [
+            *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{im}"}} for im in images),
+            {"type": "text", "text": text + context},
+        ]}
+        try:
+            raw = chat({
+                "model": cfg["model"],
+                "messages": [{"role": "system", "content": SYSTEM + memory_prompt()}, *past, user],
+                "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": SCHEMA}},
+                "temperature": 0.2,
+                "max_tokens": 1500,  # room for a written answer + 5 steps; stops a rambling model running for minutes
+                "stream": False,
+            }, on_say=say_early)
+            break
+        except RuntimeError as e:
+            fit = context_overflow(str(e))
+            if not fit or not context or attempt:
+                raise
+            # The server's context window is too small for the page / search text: trim it and try once more.
+            prompt_tokens, window = fit
+            # leave ~900 tokens for the answer; English is ~4 chars a token, plus 10% to be sure it fits
+            over_chars = int((prompt_tokens - (window - 900)) * 4 * 1.1)
+            keep = max(0, len(context) - over_chars)
+            log.warning("request was %d tokens but the model's context is %d; trimming %d chars of page/search text",
+                        prompt_tokens, window, len(context) - keep)
+            ui.put(("notice_quiet", f"Your model server only takes {window} tokens, so I cut the page / search text "
+                                    "to fit. To fix it, start Ollama with OLLAMA_CONTEXT_LENGTH=16384."))
+            context = context[:keep] + NL + "(cut short to fit the model's context window)"
     reply = parse_reply(raw)
     log.info("model answered in %.1fs: %r | steps: %s", time.perf_counter() - t, reply["say"],
              [(st["mark"], st["label"]) for st in reply["steps"]])
@@ -602,6 +923,92 @@ def perform(act, rect):
             kb.release(k)
     elif a in ("scroll_down", "scroll_up"):
         m.scroll(0, -5 if a == "scroll_down" else 5)
+
+
+# ---------- web search (keyless: DuckDuckGo's HTML results page) ----------
+SEARCH_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+PAGE_TEXT_CHARS = 3000  # per fetched result page
+
+def _get(url, timeout=8):
+    req = urllib.request.Request(url, headers={"User-Agent": SEARCH_UA, "Accept-Language": "en"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        if "html" not in (r.headers.get("Content-Type") or "text/html"):
+            return ""  # a PDF, image or download: nothing to read here
+        return r.read(1_500_000).decode(r.headers.get_content_charset() or "utf-8", "replace")
+
+def _strip_tags(fragment):
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+def parse_search_results(page, n=5):
+    out = []
+    pattern = r'class="result__a" href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>'
+    for href, title, snippet in re.findall(pattern, page, re.S):
+        href = unescape(href)
+        url = parse_qs(urlparse(href).query).get("uddg", [href])[0]
+        if "duckduckgo.com/y.js" in url or not url.startswith("http"):
+            continue  # ads and internal links
+        out.append({"title": _strip_tags(title), "url": url, "snippet": _strip_tags(snippet)})
+        if len(out) == n:
+            break
+    return out
+
+def web_search(query, n=5):
+    page = _get("https://html.duckduckgo.com/html/?" + urlencode({"q": query}))
+    if "anomaly" in page.lower() and "result__a" not in page:
+        raise RuntimeError("DuckDuckGo is asking for a captcha right now; try again in a few minutes.")
+    return parse_search_results(page, n)
+
+class _Readable(HTMLParser):
+    """The visible text of a web page, without scripts, menus and footers."""
+    SKIP = {"script", "style", "noscript", "svg", "nav", "footer", "header", "form", "aside", "button"}
+    BLOCK = {"p", "div", "li", "h1", "h2", "h3", "h4", "tr", "br", "section", "article"}
+
+    def __init__(self):
+        super().__init__()
+        self.depth, self.parts = 0, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.depth += 1
+        elif tag in self.BLOCK:
+            self.parts.append(NL)
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.depth:
+            self.depth -= 1
+
+    def handle_data(self, data):
+        if not self.depth:
+            self.parts.append(data)
+
+def page_text_from(url, limit=PAGE_TEXT_CHARS):
+    try:
+        raw = _get(url, timeout=6)
+    except Exception as e:
+        log.info("couldn't fetch %s: %s", url, e)
+        return ""
+    p = _Readable()
+    try:
+        p.feed(raw)
+    except Exception:
+        return ""
+    lines = [" ".join(line.split()) for line in "".join(p.parts).splitlines()]
+    return NL.join(line for line in lines if len(line) > 30)[:limit]  # drop menu crumbs and labels
+
+def search_context(query):
+    """Results plus the text of the top 2 pages, as a note for the model; None when nothing was found."""
+    results = web_search(query)
+    if not results:
+        return None
+    with ThreadPoolExecutor(2) as ex:
+        texts = list(ex.map(page_text_from, [r["url"] for r in results[:2]]))
+    lines = [f"{NL}{NL}Web search results for \"{query}\" (DuckDuckGo). Answer from these, and name the sites you used:"]
+    for i, r in enumerate(results, 1):
+        lines.append(f"[{i}] {r['title']} ({urlparse(r['url']).netloc}){NL}{r['snippet']}")
+    for i, t in enumerate(texts, 1):
+        if t:
+            lines.append(f"{NL}Text from [{i}] {results[i - 1]['url']}:{NL}{t}")
+    return {"note": NL.join(lines), "results": results}
 
 
 # ---------- reading the whole page ----------
@@ -737,26 +1144,109 @@ def page_note(text):
 
 
 # ---------- mouth ----------
-_speech = None
-_speech_lock = threading.Lock()
 _PS = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer"
+# One PowerShell process that stays running and speaks each line it's sent, then prints "done".
+# Starting PowerShell takes ~0.5-1 s, so starting it once removes the pause between spoken steps.
+# Lines are JSON with ASCII escapes, so no text can break the script or the encoding.
+_SPEAK_LOOP = _PS + """
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($line -eq $null) { break }
+  $m = $line | ConvertFrom-Json
+  if ($m.voice) { try { $s.SelectVoice([string]$m.voice) } catch {} }
+  $s.Rate = [int]$m.rate
+  $s.Volume = [int]$m.volume
+  [Console]::Out.WriteLine('start ' + $m.id)
+  [Console]::Out.Flush()
+  $s.Speak([string]$m.text)
+  [Console]::Out.WriteLine('done ' + $m.id)
+  [Console]::Out.Flush()
+}"""
+
+class Speaker:
+    def __init__(self):
+        self.proc, self.lines, self.busy, self.volume = None, queue.Queue(), 0, 100
+        self.lock, self.next_id = threading.Lock(), 0
+        self.started = {}  # line id -> when the engine began speaking it (for measuring delay)
+
+    def _start(self):
+        self.proc = subprocess.Popen(["powershell", "-NoProfile", "-Command", _SPEAK_LOOP],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="ascii",
+                                     errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+        lines, proc = queue.Queue(), self.proc
+        def read():
+            for ln in proc.stdout:
+                ln = ln.strip()
+                if ln.startswith("start "):
+                    self.started[ln[6:]] = time.perf_counter()
+                else:
+                    lines.put(ln)
+        threading.Thread(target=read, daemon=True, name="speech-reader").start()
+        self.lines, self.busy = lines, 0
+        # A fresh engine loads the voice on its first sentence: do that now, silently, not on the user's answer.
+        self.proc.stdin.write(json.dumps({"id": "warmup", "text": " ", "voice": cfg["voice"], "rate": 0, "volume": 0}) + NL)
+        self.proc.stdin.flush()
+
+    def warm_up(self):
+        with self.lock:
+            if not self.proc or self.proc.poll() is not None:
+                self._start()
+
+    def say(self, text, voice, rate):
+        """Start speaking; interrupts anything still being said. Returns a handle for wait()."""
+        with self.lock:
+            if self.busy:
+                self._kill()  # killing is the only instant way to stop System.Speech mid-sentence
+            if not self.proc or self.proc.poll() is not None:
+                self._start()
+            self.next_id += 1
+            line_id = str(self.next_id)
+            msg = json.dumps({"id": line_id, "text": text, "voice": voice, "rate": int(rate), "volume": self.volume})
+            try:
+                self.proc.stdin.write(msg + NL)
+                self.proc.stdin.flush()
+            except OSError:  # the engine died: start a fresh one and try once more
+                self._start()
+                self.proc.stdin.write(msg + NL)
+                self.proc.stdin.flush()
+            self.busy += 1
+            return self.proc, self.lines, line_id
+
+    def wait(self, handle, stop_event):
+        proc, lines, line_id = handle
+        while True:
+            try:
+                if lines.get(timeout=0.05) == "done " + line_id:
+                    with self.lock:
+                        if self.proc is proc:
+                            self.busy = max(0, self.busy - 1)
+                    return True
+            except queue.Empty:
+                if stop_event.is_set():
+                    self.stop()
+                    return False
+                if proc.poll() is not None:  # killed by stop() or a newer answer
+                    return False
+
+    def stop(self):
+        with self.lock:
+            if self.busy:
+                self._kill()
+
+    def _kill(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+        self._start()  # have a fresh engine warming up now, so the next answer isn't delayed by startup
+
+speaker = Speaker()
 
 def stop_speaking():
-    with _speech_lock:
-        if _speech and _speech.poll() is None:
-            _speech.kill()
+    speaker.stop()
 
 def speak(text, voice=None, rate=None):
-    global _speech
     voice = cfg["voice"] if voice is None else voice
     rate = cfg["rate"] if rate is None else rate
-    # text goes via env var so it can never break the command
-    ps = _PS + "; if ($env:P_VOICE) { $s.SelectVoice($env:P_VOICE) }; $s.Rate = [int]$env:P_RATE; $s.Speak($env:P_SAY)"
-    stop_speaking()  # new answer interrupts the old one
-    with _speech_lock:
-        _speech = subprocess.Popen(["powershell", "-NoProfile", "-Command", ps],
-                                   creationflags=subprocess.CREATE_NO_WINDOW,
-                                   env={**os.environ, "P_SAY": text, "P_VOICE": voice, "P_RATE": str(int(rate))})
+    return speaker.say(text, voice, rate)
 
 def cursor_pos():
     p = buddy.wt.POINT()
@@ -768,14 +1258,7 @@ def speak_wait(text):
     """Speak and block until done, Esc, or a new question (both set `cancel`)."""
     if not text:
         return
-    speak(text)
-    with _speech_lock:
-        proc = _speech
-    while proc.poll() is None:
-        if cancel.is_set():
-            stop_speaking()
-            return
-        time.sleep(0.05)
+    speaker.wait(speak(text), cancel)
 
 def installed_voices():
     out = subprocess.run(["powershell", "-NoProfile", "-Command",
@@ -796,7 +1279,11 @@ def whisper():
         if _whisper is None or _whisper_name != name:
             from faster_whisper import WhisperModel
             try:
-                _whisper = WhisperModel(name, device="cpu" if _whisper_cpu else "auto", compute_type="int8")
+                device = "cpu" if _whisper_cpu else "auto"
+                try:
+                    _whisper = WhisperModel(name, device=device, compute_type="int8", local_files_only=True)
+                except Exception:  # not downloaded yet (or a new size picked): fetch it once
+                    _whisper = WhisperModel(name, device=device, compute_type="int8")
             except Exception:
                 if _whisper_cpu:
                     raise
@@ -927,6 +1414,8 @@ def on_press(key, injected=False, *_):  # pynput 1.8 passes an "injected" flag
             stroke.clear()
             mic.start(mode)
             ui.put(("state", LISTEN_STATE[mode]))
+            if mode == "ask":
+                prewarm()  # the model gets ready while they're still speaking
             return
 
 @guarded
@@ -990,7 +1479,7 @@ def act_loop(task, reply, geom):
     """Do a task one action at a time: show it, wait for approval, do it, look again."""
     act, done = reply["act"], []
     ui.put(("state", "acting"))
-    if reply["say"]:
+    if reply["say"] and not _same_line(early["text"], reply["say"]):
         speak(reply["say"])
     ending = None
     for _ in range(MAX_ACTIONS):
@@ -1063,6 +1552,31 @@ def answer(text, region=None):
         ui.put(("state", rest_state()))
         return
     reply, geom = result
+    if reply.get("search") and cfg["web_search"]:
+        query = reply["search"]
+        log.info("searching the web for %r", query)
+        ui.put(("state", "searching"))
+        ui.put(("notice_quiet", f"Searching the web for \"{query}\"..."))
+        try:
+            found = run_cancellable(lambda: search_context(query))
+        except Exception as e:
+            log.exception("web search failed")
+            found = None
+            ui.put(("notice_quiet", f"Web search didn't work: {e}"))
+        if cancel.is_set():
+            ui.put(("state", rest_state()))
+            return
+        if found:
+            ui.put(("state", "thinking"))
+            note = found["note"] + NL + "(You already searched; set \"search\" to \"\" now.)"
+            result = run_cancellable(lambda: ask(text, list(history), region, extra=note, reuse_page=True))
+            if result is None:
+                ui.put(("state", rest_state()))
+                return
+            reply, geom = result
+            reply["search"] = ""
+            sources = [f"{i}. {r['title']} ({urlparse(r['url']).netloc})" for i, r in enumerate(found["results"][:3], 1)]
+            ui.put(("sources", sources))
     if reply.get("remember") or reply.get("forget"):
         added, removed = remember(reply.get("remember", []), reply.get("forget", []))
         if added or removed:
@@ -1070,6 +1584,10 @@ def answer(text, region=None):
             ui.put(("memory", (added, removed)))
     history.extend([{"role": "user", "content": text}, {"role": "assistant", "content": answer_text(reply)}])
     del history[:-12]  # ponytail: last 6 exchanges, text only; add summaries if you want long memory
+    if reply.get("task"):
+        task_jobs.put(reply["task"])
+        if task_running.is_set():
+            ui.put(("notice_quiet", "Another background task is running; this one starts when it's done."))
     if (reply.get("act") or {}).get("action") in ACTIONS:
         act_loop(text, reply, geom)
     else:
@@ -1079,13 +1597,26 @@ def present(reply, geom):
     """Speak the intro, then show and speak each step in turn. The UI thread does the drawing."""
     steps = reply["steps"]
     ui.put(("answer", reply))
-    speak_wait(reply["say"])
+    sk = reply.get("sketch")
+    if sk:
+        ui.put(("sketch", sk))
+    say_once(reply["say"])
+    if sk and sk["kind"] == "flow":
+        for n in sk["nodes"]:
+            if cancel.is_set():
+                return
+            ui.put(("sketch_part", n))
+            say_once(n["say"])
+            if not n["say"]:
+                time.sleep(0.9)  # let a box without a sentence finish drawing
+    if sk:
+        ui.put(("sketch_done", None))
     for i, st in enumerate(steps):
         if cancel.is_set():
             return
         rect = to_rect(st["box"], geom) if st["box"] else None
         ui.put(("step", (i, len(steps), st, rect)))
-        speak_wait(st["say"])
+        say_once(st["say"])
         if not st["say"]:
             time.sleep(1.2)  # give a silent mark a moment on screen
     if not cancel.is_set():
@@ -1095,6 +1626,10 @@ def worker():
     while True:
         kind, data = jobs.get()
         try:
+            if kind == "note":  # something to keep in the conversation (e.g. a finished background task)
+                history.append({"role": "assistant", "content": data})
+                del history[:-12]
+                continue
             if kind == "clear":
                 history.clear()
                 continue
@@ -1120,16 +1655,52 @@ def worker():
             log.exception("question failed")
             ui.put(("reply", (str(e) if isinstance(e, RuntimeError) else f"Something went wrong: {e}", None, None)))
 
+def documents_folder():
+    """The user's real Documents folder (it may have been moved, e.g. into OneDrive)."""
+    buf = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:  # CSIDL_PERSONAL
+        return Path(buf.value)
+    return Path.home() / "Documents"
+
+TASKS_ROOT = documents_folder() / APP / "Tasks"
+task_jobs = queue.Queue()
+task_stop = threading.Event()
+task_running = threading.Event()
+
+def task_worker():
+    while True:
+        job = task_jobs.get()
+        task_stop.clear()
+        task_running.set()
+        folder = None
+        try:
+            folder = tasks.task_folder(TASKS_ROOT, job)
+            log.info("background task started in %s: %r", folder, job)
+            ui.put(("task_start", (job, str(folder))))
+            result = tasks.run_task(job, folder, chat, web_search, page_text_from, repair_json,
+                                    lambda line: ui.put(("task_progress", line)), task_stop, cfg["model"])
+        except Exception as e:
+            log.exception("background task failed")
+            result = {"ok": False, "summary": f"The task stopped with an error: {e}",
+                      "files": [p.name for p in Path(folder).iterdir()] if folder else [], "turns": 0}
+        finally:
+            task_running.clear()
+        log.info("background task ended after %d turns: %s", result["turns"], result["summary"])
+        jobs.put(("note", f"(Background task \"{job}\" finished: {result['summary']} "
+                          f"Files: {', '.join(result['files']) or 'none'}.)"))
+        ui.put(("task_done", (job, str(folder) if folder else "", result)))
+
 def start_worker():
     threading.Thread(target=worker, daemon=True, name="worker").start()
+    threading.Thread(target=task_worker, daemon=True, name="tasks").start()
 
 
 # ---------- the notch: a pill at the top-centre that expands into the panel ----------
 STATUS = {"idle": "Ready", "listening": "Listening", "dictating": "Dictating", "thinking": "Thinking",
-          "paused": "Paused", "acting": "Working"}
+          "paused": "Paused", "acting": "Working", "searching": "Searching"}
 HEX = lambda rgb: "#%02x%02x%02x" % rgb
 DOT = {"idle": HEX(buddy.MARIGOLD), "listening": HEX(buddy.CORAL), "dictating": HEX(buddy.CORAL),
-       "acting": HEX(buddy.MARIGOLD),
+       "acting": HEX(buddy.MARIGOLD), "searching": HEX(buddy.MARIGOLD),
        "thinking": HEX(buddy.MARIGOLD), "paused": HEX(buddy.SLATE)}
 DOT_DIM = "#6b5a24"   # thinking pulses between marigold and this
 BG = HEX(buddy.INK)   # same ink as the buddy's speech bubbles
@@ -1143,7 +1714,7 @@ SUGGESTIONS = ["What am I looking at?", "Explain the error on my screen", "Where
 
 class Notch:
     PILL = (300, 42)     # design px; scaled by DPI
-    PANEL = (460, 710)
+    PANEL = (460, 740)
     TOP_GAP = 10
 
     def __init__(self, root):
@@ -1204,10 +1775,39 @@ class Notch:
                 done()
         frame()
 
+    def write_link(self, text, action):
+        """A clickable line in the chat (e.g. "Open folder", "Stop task")."""
+        tag = f"link{id(action)}{time.monotonic_ns()}"
+        self.log.config(state="normal")
+        self.log.insert("end", text, (tag,))
+        self.log.insert("end", "\n")
+        self.log.config(state="disabled")
+        self.log.tag_config(tag, foreground=DOT["idle"], underline=True)
+        self.log.tag_bind(tag, "<Button-1>", lambda _e: action())
+        self.log.tag_bind(tag, "<Enter>", lambda _e: self.log.config(cursor="hand2"))
+        self.log.tag_bind(tag, "<Leave>", lambda _e: self.log.config(cursor="arrow"))
+        self.log.see("end")
+
+    def set_pill_hint(self, text=None):
+        """Something worth knowing at a glance (a task running, an answer waiting); None resets it."""
+        if text:
+            self.pill_hint.config(text=text, fg=DOT["idle"])
+        else:
+            self.pill_hint.config(text=f"Hold {cfg['hotkey']} to ask", fg=MUTED)
+
+    def flag_unread(self):
+        """A full answer is waiting in the chat: the pill says so, in marigold, until it's opened."""
+        if not self.expanded:
+            self.pill_hint.config(text="Full answer ready: click to read", fg=DOT["idle"])
+
+    def _clear_unread(self):
+        self.set_pill_hint("Working on a task..." if task_running.is_set() else None)
+
     def expand(self, tab="chat", focus=True):
         """Open the panel. focus=False shows an answer without taking the keyboard from the
         app the user is working in (they close it with Esc, the chevron, or their next question)."""
         self.show(tab)
+        self._clear_unread()
         self.passive = not focus
         if self.expanded:
             if focus:
@@ -1434,6 +2034,7 @@ class Notch:
         self.v["rate"] = tk.IntVar(value=int(cfg["rate"]))
         self.v["buddy"] = tk.BooleanVar(value=cfg["buddy"])
         self.v["confirm"] = tk.BooleanVar(value=cfg["confirm_actions"])
+        self.v["search"] = tk.BooleanVar(value=cfg["web_search"])
 
         def row(r, label, widget, extra=None):
             ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=6, padx=(0, 10))
@@ -1470,11 +2071,14 @@ class Notch:
         btns = ttk.Frame(f)
         ttk.Checkbutton(f, text="Ask before each action when Pointy works for you", variable=self.v["confirm"],
                         style="Switch.TCheckbutton").grid(row=14, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        btns.grid(row=15, column=0, columnspan=3, sticky="ew", pady=(20, 0))
+        ttk.Checkbutton(f, text="Search the web when needed (only the search words go to DuckDuckGo)",
+                        variable=self.v["search"], style="Switch.TCheckbutton").grid(
+            row=15, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        btns.grid(row=16, column=0, columnspan=3, sticky="ew", pady=(20, 0))
         ttk.Button(btns, text="Test connection", command=self.test).pack(side="left")
         ttk.Button(btns, text="Save", style="Accent.TButton", command=self.save).pack(side="right")
         self.note = ttk.Label(f, text="", foreground=MUTED, wraplength=380)
-        self.note.grid(row=16, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        self.note.grid(row=17, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         threading.Thread(target=lambda: ui.put(("voices", installed_voices())), daemon=True, name="voices").start()
         return f
@@ -1488,7 +2092,8 @@ class Notch:
         """The form's values, validated, without applying them."""
         d = validate({k: self.v[k].get() for k in ("provider", "url", "model", "hotkey", "dictate_hotkey", "voice", "whisper")}
                      | {"rate": int(self.v["rate"].get()), "buddy": bool(self.v["buddy"].get()),
-                        "confirm_actions": bool(self.v["confirm"].get())})
+                        "confirm_actions": bool(self.v["confirm"].get()),
+                        "web_search": bool(self.v["search"].get())})
         d["key"] = self.v["key"].get().strip()
         return d
 
@@ -1564,6 +2169,69 @@ def type_text(root, text):
         root.after(700, lambda: (root.clipboard_clear(), root.clipboard_append(old)))
 
 
+# ---------- one Pointy at a time ----------
+_k32.CreateMutexW.restype = _W.HANDLE
+_k32.CreateEventW.restype = _W.HANDLE
+_k32.OpenEventW.restype = _W.HANDLE
+_k32.WaitForSingleObject.argtypes = [_W.HANDLE, _W.DWORD]
+_k32.SetEvent.argtypes = [_W.HANDLE]
+_instance = {}
+
+def claim_single_instance():
+    """True if this is the only Pointy. Otherwise wake the running one (it opens its notch) and return False."""
+    mutex = _k32.CreateMutexW(None, False, "Local\\PointyApp.single")
+    if _k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS (read right away, before anything resets it)
+        ev = _k32.OpenEventW(0x0002, False, "Local\\PointyApp.open")  # EVENT_MODIFY_STATE
+        if ev:
+            _k32.SetEvent(ev)
+        return False
+    _instance["mutex"] = mutex  # held for the life of the process
+    _instance["open"] = _k32.CreateEventW(None, False, False, "Local\\PointyApp.open")
+    return True
+
+def open_requested():
+    ev = _instance.get("open")
+    return bool(ev) and _k32.WaitForSingleObject(ev, 0) == 0  # WAIT_OBJECT_0; auto-resets
+
+
+# ---------- fullscreen apps ----------
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", _W.DWORD), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", _W.DWORD)]
+
+_u32.MonitorFromWindow.restype = _W.HANDLE
+_u32.MonitorFromWindow.argtypes = [_W.HWND, _W.DWORD]
+_u32.GetMonitorInfoW.argtypes = [_W.HANDLE, ctypes.POINTER(_MONITORINFO)]
+_u32.GetWindowRect.argtypes = [_W.HWND, ctypes.POINTER(_RECT)]
+_u32.GetClassNameW.argtypes = [_W.HWND, _W.LPWSTR, ctypes.c_int]
+
+def foreground_fullscreen():
+    """True when a game, video or slideshow fills the whole screen (not just a maximised window)."""
+    h = _u32.GetForegroundWindow()
+    if not h or window_pid(h) == os.getpid():
+        return False
+    cls = ctypes.create_unicode_buffer(64)
+    _u32.GetClassNameW(h, cls, 64)
+    if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd"):  # the desktop and taskbar
+        return False
+    r, mi = _RECT(), _MONITORINFO()
+    mi.cbSize = ctypes.sizeof(_MONITORINFO)
+    if not _u32.GetWindowRect(h, ctypes.byref(r)) or not _u32.GetMonitorInfoW(_u32.MonitorFromWindow(h, 2), ctypes.byref(mi)):
+        return False
+    m = mi.rcMonitor
+    style = _u32.GetWindowLongW(h, -16) & 0xFFFFFFFF  # GWL_STYLE
+    return is_fullscreen((r.left, r.top, r.right, r.bottom), (m.left, m.top, m.right, m.bottom), style)
+
+def is_fullscreen(rect, monitor, style):
+    """Covers the whole monitor AND has no title bar or resize frame. The second part matters: with an
+    auto-hiding taskbar, an ordinary maximised window also covers the whole monitor."""
+    covers = rect[0] <= monitor[0] and rect[1] <= monitor[1] and rect[2] >= monitor[2] and rect[3] >= monitor[3]
+    framed = bool(style & 0x00C00000) or bool(style & 0x00040000)  # WS_CAPTION, WS_THICKFRAME
+    return covers and not framed
+
+
 # ---------- tray ----------
 def tray_icon():
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -1587,15 +2255,21 @@ def tray_icon():
     return icon
 
 
+fullscreen = [False]
+
 def main():
     setup_logging()
+    if not claim_single_instance():
+        log.info("Pointy is already running; asked it to open its notch")
+        return
     log.info("starting; brain %s at %s", cfg["model"], cfg["url"])
     root = tk.Tk()
     root.report_callback_exception = lambda *exc: log.error("UI callback failed", exc_info=exc)
     panel = Notch(root)
-    bud = buddy.Buddy(root, mic_level=lambda: mic.level, show_idle=lambda: cfg["buddy"])
+    bud = buddy.Buddy(root, mic_level=lambda: mic.level, show_idle=lambda: cfg["buddy"] and not fullscreen[0])
     ink = buddy.Ink(root)
     stroke_ink = buddy.Ink(root)  # the user's own circle while they ask
+    sketch = buddy.Sketch(root)     # diagrams and charts Pointy draws to explain
     tray = tray_icon()
     step_errors = [0]
 
@@ -1605,28 +2279,65 @@ def main():
             panel.set_status(data)
             if data in ("idle", "paused"):
                 stroke_ink.clear()
+            if data in ("listening", "dictating"):
+                sketch.fade()  # a new question clears the last drawing
             if data == "listening" and panel.passive:
                 panel.collapse()
         elif kind == "reply":  # errors and other one-line replies
             ink.clear()
             stroke_ink.clear()
+            sketch.fade()
             bud.say(*data, rate=cfg["rate"], paused=paused.is_set())
             panel.set_status(rest_state())
             panel.write(APP, data[0] + "\n\n")
+        elif kind == "sources":
+            panel.write("dim", "Sources:\n" + "".join(f"  {line}\n" for line in data))
         elif kind == "notice_quiet":  # chat only, no bubble
             panel.write("dim", data + "\n")
         elif kind == "stroke":  # released: keep a real circle until the answer comes, drop a scribble
             if data is None:
                 stroke_ink.clear()
+        elif kind == "say_early":  # the answer's first line, while the model is still writing the rest
+            bud.say(data, rate=cfg["rate"], paused=paused.is_set(), sticky=True)
+        elif kind == "sketch":
+            sketch.start(data)
+        elif kind == "sketch_part":  # this box is drawn while its sentence is spoken; the arrow holds the pen
+            sketch.reveal(data["id"])
+            bud.say(data["say"] or data["label"], data["label"], rate=cfg["rate"], paused=paused.is_set(), sticky=True)
+        elif kind == "task_start":
+            job, folder = data
+            panel.write("dim", f"Background task started: {job}\n")
+            panel.write_link("Stop task", lambda: (task_stop.set(), panel.write("dim", "Stopping the task...\n")))
+            panel.set_pill_hint("Working on a task...")
+        elif kind == "task_progress":
+            panel.write("dim", f"  Task: {data}\n")
+        elif kind == "task_done":
+            job, folder, result = data
+            panel.write(APP, f"{'Task done' if result['ok'] else 'Task ended'}: {result['summary']}\n")
+            if result["files"]:
+                panel.write("dim", "Files: " + ", ".join(result["files"]) + "\n")
+            if folder:
+                panel.write_link("Open folder", lambda: os.startfile(folder))
+            panel.write("dim", "\n")
+            panel.set_pill_hint("Task done: click to read" if result["ok"] else "Task ended: click to read")
+            if not mic.recording.is_set() and not speaker.busy:  # don't talk over the user or another answer
+                speak("Your background task is done." if result["ok"] else "Your background task stopped.")
+            bud.say(("Task done: " if result["ok"] else "Task ended: ") + result["summary"], paused=paused.is_set())
+        elif kind == "sketch_done":
+            sketch.linger(20)
         elif kind == "answer":
             stroke_ink.clear()
             ink.clear()
+            sketch.clear()
             panel.set_status(rest_state())
             panel.write(APP, answer_text(data) + "\n\n")
-            if data["details"]:
-                panel.expand(focus=False)
-            if data["say"]:
+            if len(data["details"]) > 280:  # a real written explanation: say it's there, don't pop it open
+                panel.flag_unread()
+            already = bud.bubble is not None and _same_line(bud.bubble.text, data["say"])
+            if data["say"] and not already:
                 bud.say(data["say"], rate=cfg["rate"], paused=paused.is_set(), sticky=bool(data["steps"]))
+            elif already and not data["steps"] and not data.get("sketch"):
+                bud.finish()  # the early bubble now ends like a normal one
         elif kind == "step":
             i, n, st, rect = data
             label = st["label"] or None
@@ -1688,6 +2399,7 @@ def main():
             cancel.set()  # stops a question that's still thinking, or an answer being presented
             bud.dismiss()
             ink.fade()
+            sketch.fade()
             stop_speaking()
             if panel.passive:
                 panel.collapse()
@@ -1722,13 +2434,23 @@ def main():
             stroke_ink.step()
             if int(time.perf_counter() * 4) % 2 == 0:
                 note_foreground()
-            pen = ink.pen()
+                full = foreground_fullscreen()
+                if full != fullscreen[0]:  # hide the notch over fullscreen games and videos
+                    fullscreen[0] = full
+                    root.withdraw() if full else root.deiconify()
+            if open_requested():  # someone launched Pointy again
+                log.info("Pointy was launched again: opening the notch")
+                if fullscreen[0]:
+                    root.deiconify()
+                panel.expand()
+            pen = ink.pen() or sketch.pen()
             if pen is not None and bud.flight is None:
                 bud.ride(pen)  # the arrow holds the pen while a mark is drawn
             if bud.bubble is None and ink.marks:
                 ink.fade()     # the drawing leaves with the answer
             bud.step()
             ink.step()
+            sketch.step()
             panel.tick(time.perf_counter())
         except Exception:
             step_errors[0] += 1
@@ -1746,6 +2468,8 @@ def main():
     listener.start()
     start_worker()
     threading.Thread(target=whisper, daemon=True, name="warmup").start()
+    threading.Thread(target=speaker.warm_up, daemon=True, name="speech-warmup").start()
+    prewarm(force=True)
     pump()
     root.mainloop()
     tray.stop()
