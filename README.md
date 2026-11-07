@@ -24,7 +24,7 @@ You can change the shortcut in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 o
 
 The arrow is marigold when ready and shows a coral ring that moves with your voice while listening. A bubble of dots means it's thinking, and it turns grey when paused.
 
-The buddy's code is in `buddy.py`. It draws a small see-through window that moves with the arrow, so it never covers your screen.
+The buddy draws in a small see-through window that moves with the arrow, so it never covers your screen. How all the code fits together is explained in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 ## What it can't do (yet)
 - Click or type for you. It only points and explains.
@@ -80,4 +80,4 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard, how long speech-t
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` tests the model connection, reading the model's reply, and pointing, all against a fake server.
+`.venv\Scripts\python test_pointy.py` runs 50 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.

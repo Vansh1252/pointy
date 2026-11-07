@@ -1,0 +1,189 @@
+"""Turning model output into clean Python data: repairing cut-off JSON, validating steps,
+actions and sketches, and formatting answers as text."""
+import json
+import re
+
+from . import prompts
+
+
+def _box(v):
+    """[x1, y1, x2, y2] (or a bare [x, y] point) on 0-1000 -> a clean tuple, or None."""
+    if not isinstance(v, (list, tuple)) or not all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in v):
+        return None
+    if len(v) == 2:
+        v = [v[0] - 8, v[1] - 8, v[0] + 8, v[1] + 8]
+    if len(v) != 4:
+        return None
+    x1, y1, x2, y2 = (min(max(float(n), 0.0), 1000.0) for n in v)
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    return (x1, y1, x2, y2) if x2 - x1 >= 1 and y2 - y1 >= 1 else None
+
+
+def repair_json(raw):
+    """Parse a JSON object even if the model's answer was cut off: keep every complete member and close
+    whatever is still open. Returns a dict, or None if there's no object at all."""
+    start = raw.find("{")
+    if start < 0:
+        return None
+    s = raw[start:]
+    try:
+        return json.loads(s[:s.rfind("}") + 1])
+    except (json.JSONDecodeError, ValueError):
+        pass
+    stack, in_str, esc, last_cut = [], False, False, None
+    for i, ch in enumerate(s):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+            if not stack:  # the object closed: anything after it is noise
+                try:
+                    return json.loads(s[:i + 1])
+                except json.JSONDecodeError:
+                    break
+        elif ch == ",":
+            last_cut = (i, list(stack))  # everything before this comma is complete
+    if last_cut is None:
+        return None
+    i, open_ = last_cut
+    try:
+        return json.loads(s[:i] + "".join(reversed(open_)))
+    except json.JSONDecodeError:
+        return None
+
+
+def parse_reply(raw):
+    """Normalise whatever the model sent into {"say": str, "steps": [{say, mark, label, box}]}.
+    Small local models sometimes wrap JSON in prose/```, or get cut off; never show raw JSON to the user."""
+    r = repair_json(raw) or {}
+    if not isinstance(r, dict) or not isinstance(r.get("say"), str):
+        text = raw.strip()
+        if text.startswith("{") or '"say"' in text:  # broken JSON: don't read code out loud
+            m = SAY_DONE.search(text)
+            text = json.loads(f'"{m.group(1)}"') if m else "That answer came back broken. Please ask again."
+        return {"say": text[:400] or "I didn't get an answer. Try asking again.",
+                "details": text if len(text) > 400 else "", "steps": [], "act": parse_act(None),
+                "remember": [], "forget": [], "search": "", "sketch": None, "task": ""}
+    steps = []
+    raw_steps = r.get("steps") if isinstance(r.get("steps"), list) else []
+    if not raw_steps and r.get("point_x") is not None:  # older single-point format
+        raw_steps = [{"say": "", "mark": "point", "label": r.get("label") or "",
+                      "bbox_2d": [r.get("point_x"), r.get("point_y")]}]
+    for st in raw_steps[:prompts.MAX_STEPS]:
+        if not isinstance(st, dict):
+            continue
+        mark = st.get("mark") if st.get("mark") in prompts.MARKS else "point"
+        box = _box(st.get("bbox_2d"))
+        if box is None:
+            mark = "none"
+        label = st.get("label") if isinstance(st.get("label"), str) else ""
+        say = st.get("say") if isinstance(st.get("say"), str) else ""
+        if say or mark != "none":
+            steps.append({"say": say.strip(), "mark": mark, "label": label.strip()[:40], "box": box})
+    intro = r["say"].strip()
+    if steps and steps[0]["say"]:
+        a, b = intro.lower().rstrip(".!"), steps[0]["say"].lower().rstrip(".!")
+        if a.startswith(b) or b.startswith(a):  # same sentence twice: say it once, while its mark is drawn
+            intro, steps[0]["say"] = "", max(intro, steps[0]["say"], key=len)
+    details = r.get("details") if isinstance(r.get("details"), str) else ""
+    keep = [t.strip() for t in r.get("remember") or [] if isinstance(t, str) and t.strip()][:2]
+    drop = [i for i in r.get("forget") or [] if isinstance(i, int) and not isinstance(i, bool)]
+    return {"say": intro, "details": details.strip()[:4000], "steps": steps, "act": parse_act(r.get("act")),
+            "remember": keep, "forget": drop,
+            "search": r["search"].strip()[:200] if isinstance(r.get("search"), str) else "",
+            "sketch": parse_sketch(r.get("sketch")),
+            "task": r["task"].strip()[:500] if isinstance(r.get("task"), str) else ""}
+
+
+def clean(value, limit):
+    """A model's string field, trimmed and capped; anything that isn't a string becomes ""."""
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def parse_sketch(k):
+    """A drawable sketch, or None. Flows need 2+ boxes with labels; charts need 2+ real numbers."""
+    if not isinstance(k, dict) or k.get("kind") not in ("flow", "bars"):
+        return None
+    title = clean(k.get("title"), 60) or ("How it works" if k["kind"] == "flow" else "Comparison")
+    if k["kind"] == "flow":
+        nodes, seen = [], set()
+        for i, n in enumerate(k.get("nodes") or []):
+            if not isinstance(n, dict) or not clean(n.get("label"), 30):
+                continue
+            nid = clean(n.get("id"), 20) or f"n{i}"
+            if nid in seen:
+                nid = f"{nid}{i}"
+            seen.add(nid)
+            nodes.append({"id": nid, "label": clean(n.get("label"), 30), "say": clean(n.get("say"), 200)})
+        nodes = nodes[:prompts.MAX_NODES]
+        if len(nodes) < 2:
+            return None
+        ids = {n["id"] for n in nodes}
+        edges = [{"from": e["from"], "to": e["to"], "label": clean(e.get("label"), 24)}
+                 for e in k.get("edges") or [] if isinstance(e, dict) and e.get("from") in ids and e.get("to") in ids]
+        return {"kind": "flow", "title": title, "nodes": nodes, "edges": edges[:10], "bars": []}
+    bars = [{"label": clean(b.get("label"), 14), "value": max(0.0, float(b["value"]))}
+            for b in k.get("bars") or []
+            if isinstance(b, dict) and isinstance(b.get("value"), (int, float)) and not isinstance(b.get("value"), bool)
+            and clean(b.get("label"), 14)][:prompts.MAX_BARS]
+    if len(bars) < 2:
+        return None
+    return {"kind": "bars", "title": title, "nodes": [], "edges": [], "bars": bars}
+
+
+def parse_act(a, allowed=prompts.ACTIONS):
+    """One action from the model, cleaned up. Unknown actions become "none"."""
+    a = a if isinstance(a, dict) else {}
+    action = a.get("action") if a.get("action") in allowed else "none"
+    return {"action": action, "box": _box(a.get("bbox_2d")), "text": clean(a.get("text"), 500),
+            "label": clean(a.get("label"), 40), "say": clean(a.get("say"), 200)}
+
+
+def describe(act):
+    what = {"click": "Click", "double_click": "Double-click", "right_click": "Right-click", "type": "Type",
+            "key": "Press", "scroll_down": "Scroll down", "scroll_up": "Scroll up"}.get(act["action"], act["action"])
+    if act["action"] == "type":
+        return f"{what} \"{act['text']}\"" + (f" into {act['label']}" if act["label"] else "")
+    if act["action"] == "key":
+        return f"{what} {act['text']}"
+    return f"{what} {act['label']}".strip()
+
+
+def to_rect(box, geom):
+    """0-1000 model box -> desktop-pixel rect on the captured monitor."""
+    left, top, w, h = geom
+    x1, y1, x2, y2 = box
+    return (left + x1 / 1000 * w, top + y1 / 1000 * h, left + x2 / 1000 * w, top + y2 / 1000 * h)
+
+
+def answer_text(reply):
+    """The whole answer as plain text, for the chat log and the conversation history."""
+    lines = [reply["say"]] if reply["say"] else []
+    sk = reply.get("sketch")
+    if sk and sk["kind"] == "flow":
+        lines += [f"- {n['label']}: {n['say']}" if n["say"] else f"- {n['label']}" for n in sk["nodes"]]
+    elif sk:
+        lines += [f"- {b['label']}: {b['value']:g}" for b in sk["bars"]]
+    if reply.get("details"):
+        lines += ["", reply["details"], ""]
+    many = len(reply["steps"]) > 1
+    lines += [f"{i}. {st['say']}" if many else st["say"] for i, st in enumerate(reply["steps"], 1) if st["say"]]
+    return "\n".join(lines)
+SAY_DONE = re.compile(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def same_line(a, b):
+    a, b = (a or "").lower().rstrip(".! "), (b or "").lower().rstrip(".! ")
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
