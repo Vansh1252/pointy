@@ -1,7 +1,7 @@
 """Pointy: a screen buddy for Windows.
 
 Hold the hotkey, talk, let go. Pointy looks at your screen, answers out loud and
-flies a little cursor to whatever it's talking about. Or type in the panel.
+flies a little cursor to whatever it's talking about. Or click the notch at the top of the screen and type.
 
 Ears: Whisper (local). Mouth: Windows built-in voice (local).
 Brain: any vision model behind an OpenAI-compatible API - local (Ollama,
@@ -47,31 +47,75 @@ PROVIDERS = {  # name -> base URL (all speak the OpenAI chat-completions API)
     "Gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "Custom": "",
 }
-HOTKEYS = {"Right Ctrl": keyboard.Key.ctrl_r, "Right Alt": keyboard.Key.alt_r,
-           "F8": keyboard.Key.f8, "Scroll Lock": keyboard.Key.scroll_lock}
-WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "large-v3"]
+_K = keyboard.Key
+CTRL = {_K.ctrl, _K.ctrl_l, _K.ctrl_r}
+SHIFT = {_K.shift, _K.shift_l, _K.shift_r}
+ALT = {_K.alt, _K.alt_l, _K.alt_r, _K.alt_gr}
+# push-to-talk: name -> groups of keys; one key from every group must be held
+HOTKEYS = {
+    "Ctrl + Shift": (CTRL, SHIFT),
+    "Ctrl + Alt": (CTRL, ALT),
+    "Right Ctrl": ({_K.ctrl_r},),
+    "Right Alt": ({_K.alt_r, _K.alt_gr},),
+    "F8": ({_K.f8},),
+    "Scroll Lock": ({_K.scroll_lock},),
+}
+MIN_TALK = 0.35  # seconds; a shorter hold is an accidental tap, not a question
+# ".en" models are English-only; the others hear any language and translate it to English
+WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "small", "medium", "large-v3"]
 RATE_RANGE = (-5, 5)
 
-DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b",
-            "hotkey": "Right Ctrl", "voice": "", "rate": 0, "whisper": "base.en", "buddy": True}
+DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b-instruct",
+            "hotkey": "Ctrl + Shift", "voice": "", "rate": 0, "whisper": "small.en", "buddy": True}
+
+MARKS = ("circle", "box", "arrow", "underline", "point", "none")
+MAX_STEPS = 5
 
 SYSTEM = """You are Pointy, a friendly helper that lives next to the user's cursor on Windows.
-You get a screenshot of their screen and what they just said.
-Reply with ONLY a JSON object: {"say": str, "point_x": int|null, "point_y": int|null, "label": str|null}.
-"say" is 1-3 short spoken sentences (read aloud, so no markdown or lists).
-If pointing at something on screen helps, set point_x/point_y to its centre on a 0-1000 scale
-(0,0 = top-left, 1000,1000 = bottom-right of the screenshot) and label to a 1-4 word name;
-otherwise set all three to null."""
+You get a screenshot of their screen and what they just said. You can draw on their screen to show them things.
+
+Reply with ONLY a JSON object:
+{"say": str, "details": str, "steps": [{"say": str, "mark": str, "label": str, "bbox_2d": [x1, y1, x2, y2]}]}
+
+- "say": your spoken answer: 1-3 sentences of plain speech (no markdown, no lists). It is read aloud, so
+  keep it short and give the gist.
+- "details": a written answer shown in a panel, for questions that need more than a sentence or two:
+  explain, summarise, compare, teach, review, "what does this mean", "help me understand". Read the
+  screen carefully and answer properly: what it is, the key points, how they connect, and why it matters.
+  Use short paragraphs and "- " bullet points, plain text only (no #, no **, no tables), up to about
+  250 words. Use "" for quick questions like "where is the Save button".
+- "steps": what to show on screen, in order. Use no steps when nothing on screen matters, one step to
+  show one thing, and up to 5 steps for a how-to. Each step is shown and spoken one at a time.
+- step "say": one short spoken sentence for that step, e.g. "Click File in the top left."
+- step "mark": how to draw attention to the element:
+  "circle" for a button or icon, "box" for a panel, area or block of text, "underline" for a line of
+  text, "arrow" for a small thing to click, "point" to only point at it, "none" when there is nothing to show.
+- step "bbox_2d": the element's box on a 0-1000 scale of the screenshot ([x1, y1] top-left,
+  [x2, y2] bottom-right). Use [] when mark is "none".
+- step "label": 1-4 words naming the element, or "".
+Don't repeat the same sentence in "say" and a step: "say" sums up, the steps add the detail.
+Only mark things you can actually see in the screenshot. If you can't see it, say so instead of guessing.
+If the answer needs steps the user takes later (in a menu that isn't open yet), describe them in "say"
+and only mark what is visible now."""
 
 SCHEMA = {
     "type": "object",
     "properties": {
         "say": {"type": "string"},
-        "point_x": {"type": ["integer", "null"]},
-        "point_y": {"type": ["integer", "null"]},
-        "label": {"type": ["string", "null"]},
+        "details": {"type": "string"},
+        "steps": {"type": "array", "maxItems": MAX_STEPS, "items": {
+            "type": "object",
+            "properties": {
+                "say": {"type": "string"},
+                "mark": {"type": "string", "enum": list(MARKS)},
+                "label": {"type": "string"},
+                "bbox_2d": {"type": "array", "items": {"type": "integer"}},
+            },
+            "required": ["say", "mark", "label", "bbox_2d"],
+            "additionalProperties": False,
+        }},
     },
-    "required": ["say", "point_x", "point_y", "label"],
+    "required": ["say", "details", "steps"],
     "additionalProperties": False,
 }
 OPTIONAL_PARAMS = ("response_format", "temperature", "max_tokens")  # some servers/models reject these
@@ -85,7 +129,8 @@ def setup_logging():
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, handlers=handlers,
                         format="%(asctime)s %(levelname)s %(threadName)s: %(message)s")
-    sys.excepthook = lambda *exc: log.critical("uncaught error", exc_info=exc)
+    sys.excepthook = lambda *exc: (log.info("stopped with Ctrl+C") if issubclass(exc[0], KeyboardInterrupt)
+                                   else log.critical("uncaught error", exc_info=exc))
     threading.excepthook = lambda a: log.critical("uncaught error in %s", a.thread and a.thread.name,
                                                   exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
 
@@ -176,31 +221,69 @@ def screenshot():
 
 
 # ---------- brain ----------
+def _box(v):
+    """[x1, y1, x2, y2] (or a bare [x, y] point) on 0-1000 -> a clean tuple, or None."""
+    if not isinstance(v, (list, tuple)) or not all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in v):
+        return None
+    if len(v) == 2:
+        v = [v[0] - 8, v[1] - 8, v[0] + 8, v[1] + 8]
+    if len(v) != 4:
+        return None
+    x1, y1, x2, y2 = (min(max(float(n), 0.0), 1000.0) for n in v)
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    return (x1, y1, x2, y2) if x2 - x1 >= 1 and y2 - y1 >= 1 else None
+
 def parse_reply(raw):
-    """Small local models sometimes wrap JSON in prose/```; grab the first {...}."""
+    """Normalise whatever the model sent into {"say": str, "steps": [{say, mark, label, box}]}.
+    Small local models sometimes wrap JSON in prose/```; grab the first {...}."""
     m = re.search(r"\{.*\}", raw, re.S)
     try:
         r = json.loads(m.group(0)) if m else {}
     except json.JSONDecodeError:
         r = {}
     if not isinstance(r, dict) or not isinstance(r.get("say"), str):
-        return {"say": raw.strip()[:400] or "I didn't get an answer. Try asking again.",
-                "point_x": None, "point_y": None, "label": None}
-    for k in ("point_x", "point_y", "label"):
-        r.setdefault(k, None)
-    if not all(isinstance(r[k], (int, float)) and not isinstance(r[k], bool) for k in ("point_x", "point_y")):
-        r["point_x"] = r["point_y"] = None
-    if not isinstance(r["label"], str):
-        r["label"] = None
-    return r
+        text = raw.strip()
+        return {"say": text[:400] or "I didn't get an answer. Try asking again.",
+                "details": text if len(text) > 400 else "", "steps": []}
+    steps = []
+    raw_steps = r.get("steps") if isinstance(r.get("steps"), list) else []
+    if not raw_steps and r.get("point_x") is not None:  # older single-point format
+        raw_steps = [{"say": "", "mark": "point", "label": r.get("label") or "",
+                      "bbox_2d": [r.get("point_x"), r.get("point_y")]}]
+    for st in raw_steps[:MAX_STEPS]:
+        if not isinstance(st, dict):
+            continue
+        mark = st.get("mark") if st.get("mark") in MARKS else "point"
+        box = _box(st.get("bbox_2d"))
+        if box is None:
+            mark = "none"
+        label = st.get("label") if isinstance(st.get("label"), str) else ""
+        say = st.get("say") if isinstance(st.get("say"), str) else ""
+        if say or mark != "none":
+            steps.append({"say": say.strip(), "mark": mark, "label": label.strip()[:40], "box": box})
+    intro = r["say"].strip()
+    if steps and steps[0]["say"]:
+        a, b = intro.lower().rstrip(".!"), steps[0]["say"].lower().rstrip(".!")
+        if a.startswith(b) or b.startswith(a):  # same sentence twice: say it once, while its mark is drawn
+            intro, steps[0]["say"] = "", max(intro, steps[0]["say"], key=len)
+    details = r.get("details") if isinstance(r.get("details"), str) else ""
+    return {"say": intro, "details": details.strip()[:4000], "steps": steps}
 
-def to_target(reply, geom):
-    """0-1000 model coordinates -> desktop pixels on the captured monitor."""
-    if reply["point_x"] is None:
-        return None
+def to_rect(box, geom):
+    """0-1000 model box -> desktop-pixel rect on the captured monitor."""
     left, top, w, h = geom
-    return (left + min(max(reply["point_x"], 0), 1000) / 1000 * w,
-            top + min(max(reply["point_y"], 0), 1000) / 1000 * h)
+    x1, y1, x2, y2 = box
+    return (left + x1 / 1000 * w, top + y1 / 1000 * h, left + x2 / 1000 * w, top + y2 / 1000 * h)
+
+def answer_text(reply):
+    """The whole answer as plain text, for the chat log and the conversation history."""
+    lines = [reply["say"]] if reply["say"] else []
+    if reply.get("details"):
+        lines += ["", reply["details"], ""]
+    many = len(reply["steps"]) > 1
+    lines += [f"{i}. {st['say']}" if many else st["say"] for i, st in enumerate(reply["steps"], 1) if st["say"]]
+    return "\n".join(lines)
 
 def request(path, body=None, s=None):
     s = s or cfg
@@ -236,14 +319,21 @@ def ask(text, past):
         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
         {"type": "text", "text": text},
     ]}
-    reply = parse_reply(chat({
+    t = time.perf_counter()
+    raw = chat({
         "model": cfg["model"],
         "messages": [{"role": "system", "content": SYSTEM}, *past, user],
         "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": SCHEMA}},
-        "temperature": 0.3,
+        "temperature": 0.2,
+        "max_tokens": 1500,  # room for a written answer + 5 steps; stops a rambling model running for minutes
         "stream": False,
-    }))
-    return reply, to_target(reply, geom)
+    })
+    reply = parse_reply(raw)
+    log.info("model answered in %.1fs: %r | steps: %s", time.perf_counter() - t, reply["say"],
+             [(st["mark"], st["label"]) for st in reply["steps"]])
+    if not reply["steps"] and '"steps"' not in raw:
+        log.info("raw model output: %r", raw[:500])
+    return reply, geom
 
 
 # ---------- mouth ----------
@@ -267,6 +357,19 @@ def speak(text, voice=None, rate=None):
         _speech = subprocess.Popen(["powershell", "-NoProfile", "-Command", ps],
                                    creationflags=subprocess.CREATE_NO_WINDOW,
                                    env={**os.environ, "P_SAY": text, "P_VOICE": voice, "P_RATE": str(int(rate))})
+
+def speak_wait(text):
+    """Speak and block until done, Esc, or a new question (both set `cancel`)."""
+    if not text:
+        return
+    speak(text)
+    with _speech_lock:
+        proc = _speech
+    while proc.poll() is None:
+        if cancel.is_set():
+            stop_speaking()
+            return
+        time.sleep(0.05)
 
 def installed_voices():
     out = subprocess.run(["powershell", "-NoProfile", "-Command",
@@ -299,8 +402,10 @@ def whisper():
 
 def transcribe(audio):
     global _whisper, _whisper_cpu
+    english_only = cfg["whisper"].endswith(".en")
+    opts = {"language": "en"} if english_only else {"task": "translate"}  # any language -> English text
     def run():
-        segs, _ = whisper().transcribe(audio, language="en", vad_filter=True)
+        segs, _ = whisper().transcribe(audio, vad_filter=True, **opts)
         return " ".join(s.text for s in segs).strip()  # segs is lazy: errors surface here
     try:
         return run()
@@ -320,7 +425,7 @@ class Mic:
 
     def __init__(self):
         self.stream, self.missing = None, False
-        self.chunks, self.recording, self.level = [], threading.Event(), 0.0
+        self.chunks, self.recording, self.level, self.started = [], threading.Event(), 0.0, 0.0
 
     @property
     def ok(self):
@@ -359,6 +464,7 @@ class Mic:
 
     def start(self):
         self.chunks.clear()
+        self.started = time.monotonic()
         self.recording.set()
 
     def stop(self):
@@ -378,11 +484,26 @@ def guarded(fn):
             log.exception("keyboard handler failed")
     return wrapper
 
+held = set()  # keys currently down, as pynput reports them
+
+def combo_held():
+    return all(held & group for group in HOTKEYS[cfg["hotkey"]])
+
+def in_combo(key):
+    return any(key in group for group in HOTKEYS[cfg["hotkey"]])
+
 @guarded
 def on_press(key, *_):  # pynput 1.8 also passes an "injected" flag
+    held.add(key)
     if key == keyboard.Key.esc:
         ui.put(("escape", None))
-    if key == HOTKEYS[cfg["hotkey"]] and not mic.recording.is_set() and not paused.is_set():
+    if mic.recording.is_set():
+        if not in_combo(key):  # e.g. Ctrl+Shift+T: they're using a shortcut, not talking
+            mic.stop()
+            ui.put(("state", rest_state()))
+        return
+    if combo_held() and not paused.is_set():
+        cancel.set()     # stop presenting the previous answer
         stop_speaking()  # otherwise the mic hears Pointy's own voice
         if not mic.ok:
             ui.put(("notice", "No microphone found. You can still type questions in the Pointy window."))
@@ -392,9 +513,10 @@ def on_press(key, *_):  # pynput 1.8 also passes an "injected" flag
 
 @guarded
 def on_release(key, *_):
-    if key == HOTKEYS[cfg["hotkey"]] and mic.recording.is_set():
+    held.discard(key)
+    if mic.recording.is_set() and in_combo(key) and not combo_held():
         audio = mic.stop()
-        if audio:
+        if audio and time.monotonic() - mic.started >= MIN_TALK:
             jobs.put(("voice", audio))
         else:
             ui.put(("state", rest_state()))
@@ -427,11 +549,26 @@ def answer(text):
     if result is None:
         ui.put(("state", rest_state()))
         return
-    reply, target = result
-    history.extend([{"role": "user", "content": text}, {"role": "assistant", "content": reply["say"]}])
+    reply, geom = result
+    history.extend([{"role": "user", "content": text}, {"role": "assistant", "content": answer_text(reply)}])
     del history[:-12]  # ponytail: last 6 exchanges, text only; add summaries if you want long memory
-    speak(reply["say"])
-    ui.put(("reply", (reply["say"], reply["label"], target)))
+    present(reply, geom)
+
+def present(reply, geom):
+    """Speak the intro, then show and speak each step in turn. The UI thread does the drawing."""
+    steps = reply["steps"]
+    ui.put(("answer", reply))
+    speak_wait(reply["say"])
+    for i, st in enumerate(steps):
+        if cancel.is_set():
+            return
+        rect = to_rect(st["box"], geom) if st["box"] else None
+        ui.put(("step", (i, len(steps), st, rect)))
+        speak_wait(st["say"])
+        if not st["say"]:
+            time.sleep(1.2)  # give a silent mark a moment on screen
+    if not cancel.is_set():
+        ui.put(("done", None))
 
 def worker():
     while True:
@@ -444,7 +581,11 @@ def worker():
             text = data
             if kind == "voice":
                 ui.put(("state", "thinking"))
-                text = transcribe(np.concatenate(data).flatten())
+                audio = np.concatenate(data).flatten()
+                t = time.perf_counter()
+                text = transcribe(audio)
+                log.info("heard %.1fs of audio in %.1fs (%s): %r", len(audio) / RATE,
+                         time.perf_counter() - t, cfg["whisper"], text)
                 if not text or cancel.is_set():
                     ui.put(("state", rest_state()))
                     continue
@@ -457,79 +598,213 @@ def start_worker():
     threading.Thread(target=worker, daemon=True, name="worker").start()
 
 
-# ---------- the app window ----------
+# ---------- the notch: a pill at the top-centre that expands into the panel ----------
 STATUS = {"idle": "Ready", "listening": "Listening", "thinking": "Thinking", "paused": "Paused"}
 HEX = lambda rgb: "#%02x%02x%02x" % rgb
 DOT = {"idle": HEX(buddy.MARIGOLD), "listening": HEX(buddy.CORAL),
        "thinking": HEX(buddy.MARIGOLD), "paused": HEX(buddy.SLATE)}
-DOT_DIM = "#5c4a12"  # thinking pulses between marigold and this
+DOT_DIM = "#6b5a24"   # thinking pulses between marigold and this
+BG = HEX(buddy.INK)   # same ink as the buddy's speech bubbles
+BG_RAISED = "#26365a" # chat log and other inset surfaces
+TEXT = HEX(buddy.PAPER)
+MUTED = "#9aa3b8"
 UI_FONT = "Segoe UI"  # upgraded to Segoe UI Variable once Tk is running, if installed
+ICON_FONT = "Segoe MDL2 Assets"  # Segoe Fluent Icons on Windows 11
 SUGGESTIONS = ["What am I looking at?", "Explain the error on my screen", "Where do I find the settings here?"]
 
-class Panel:
+
+class Notch:
+    PILL = (300, 42)     # design px; scaled by DPI
+    PANEL = (460, 640)
+    TOP_GAP = 10
+
     def __init__(self, root):
-        global UI_FONT
-        if "Segoe UI Variable Text" in tk.font.families():
+        global UI_FONT, ICON_FONT
+        fams = set(tk.font.families())
+        if "Segoe UI Variable Text" in fams:
             UI_FONT = "Segoe UI Variable Text"
-        self.root = root
-        self.state = "idle"
+        if "Segoe Fluent Icons" in fams:
+            ICON_FONT = "Segoe Fluent Icons"
+        self.root, self.s = root, buddy.DPI
+        self.state, self.expanded, self.anim, self.passive = "idle", False, None, False
         root.title(APP)
-        root.geometry("480x740")
-        root.minsize(440, 700)
-        root.protocol("WM_DELETE_WINDOW", root.withdraw)  # close = hide to tray
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        root.configure(bg=BG)
         sv_ttk.set_theme("dark")
+        style = ttk.Style()
+        for name in ("TFrame", "TLabel", "TCheckbutton", "Switch.TCheckbutton", "Horizontal.TScale", "TScale"):
+            style.configure(name, background=BG)
+        style.configure("TLabel", foreground=TEXT)
+        self._place(*self.PILL)
+        root.update_idletasks()
+        try:  # Windows 11: smooth rounded corners + hairline border on a borderless window
+            hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(ctypes.c_int(2)), 4)
+        except Exception:
+            log.info("rounded corners unavailable (needs Windows 11)")
 
-        top = ttk.Frame(root, padding=(18, 16, 18, 6))
-        top.pack(fill="x")
-        mark = tk.Canvas(top, width=22, height=26, highlightthickness=0, bg="#1c1c1c")
-        mark.create_polygon(11, 2, 20, 24, 11, 19, 2, 24, fill=DOT["idle"], outline="white", width=1.5)
-        mark.pack(side="left", padx=(0, 8))
-        ttk.Label(top, text=APP, font=("Bahnschrift SemiBold", 19)).pack(side="left")
-        self.status = ttk.Label(top, text="Ready", foreground="#a7adbb", font=(UI_FONT, 10))
-        self.status.pack(side="right")
-        self.dot = tk.Canvas(top, width=10, height=10, highlightthickness=0, bg="#1c1c1c")
-        self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DOT["idle"], outline="")
-        self.dot.pack(side="right", padx=(0, 6))
-
-        tabs = ttk.Notebook(root)
-        tabs.pack(fill="both", expand=True, padx=12, pady=(4, 12))
-        tabs.add(self._chat_tab(tabs), text="Chat")
-        tabs.add(self._settings_tab(tabs), text="Settings")
+        self.pill = self._build_pill()
+        self.panel = self._build_panel()
+        self.pill.pack(fill="both", expand=True)
+        root.bind("<FocusOut>", lambda _e: root.after(150, self._maybe_collapse))
+        root.bind("<Escape>", lambda _e: self.collapse())
         self.hint()
+
+    # --- geometry & motion ---
+    def _px(self, v):
+        return round(v * self.s)
+
+    def _place(self, w, h):
+        W, H = self._px(w), self._px(h)
+        x = (self.root.winfo_screenwidth() - W) // 2
+        self.root.geometry(f"{W}x{H}+{x}+{self._px(self.TOP_GAP)}")
+
+    def _animate(self, frm, to, done, dur=0.18):
+        if self.anim:
+            self.root.after_cancel(self.anim)
+        t0 = time.perf_counter()
+        def frame():
+            t = min(1.0, (time.perf_counter() - t0) / dur)
+            e = 1 - (1 - t) ** 3  # ease out
+            self._place(frm[0] + (to[0] - frm[0]) * e, frm[1] + (to[1] - frm[1]) * e)
+            if t < 1:
+                self.anim = self.root.after(12, frame)
+            else:
+                self.anim = None
+                done()
+        frame()
+
+    def expand(self, tab="chat", focus=True):
+        """Open the panel. focus=False shows an answer without taking the keyboard from the
+        app the user is working in (they close it with Esc, the chevron, or their next question)."""
+        self.show(tab)
+        self.passive = not focus
+        if self.expanded:
+            if focus:
+                self.root.focus_force()
+            return
+        self.expanded = True
+        self.pill.pack_forget()
+        def opened():
+            self.panel.pack(fill="both", expand=True)
+            self.log.see("end")
+            if focus:
+                self.root.focus_force()
+                if tab == "chat":
+                    self.entry.focus_set()
+        self._animate(self.PILL, self.PANEL, opened)
+
+    def collapse(self):
+        if not self.expanded:
+            return
+        self.expanded = False
+        self.panel.pack_forget()
+        self._animate(self.PANEL, self.PILL, lambda: self.pill.pack(fill="both", expand=True))
+
+    def _maybe_collapse(self):
+        if self.expanded and self.root.focus_displayof() is None:  # focus went to another app
+            self.collapse()
+
+    # --- pieces ---
+    def _mark(self, parent, size=1.0):
+        w, h = self._px(16 * size), self._px(19 * size)
+        c = tk.Canvas(parent, width=w, height=h, highlightthickness=0, bg=BG)
+        c.create_polygon(w / 2, 1, w - 1, h - 2, w / 2, h * 0.79, 1, h - 2,
+                         fill=DOT["idle"], outline="white", width=max(1, self._px(1.2)))
+        return c
+
+    def _dot(self, parent):
+        d = self._px(8)
+        c = tk.Canvas(parent, width=d + 2, height=d + 2, highlightthickness=0, bg=BG)
+        c.dot = c.create_oval(1, 1, d, d, fill=DOT["idle"], outline="")
+        return c
+
+    def _build_pill(self):
+        f = tk.Frame(self.root, bg=BG, cursor="hand2")
+        mark = self._mark(f)
+        mark.pack(side="left", padx=(self._px(16), self._px(10)))
+        self.pill_status = tk.Label(f, text="Ready", bg=BG, fg=TEXT, font=("Bahnschrift SemiBold", 11))
+        self.pill_status.pack(side="left")
+        self.pill_dot = self._dot(f)
+        self.pill_dot.pack(side="left", padx=(self._px(8), 0))
+        self.pill_hint = tk.Label(f, text=f"Hold {cfg['hotkey']} to ask", bg=BG, fg=MUTED, font=(UI_FONT, 9))
+        self.pill_hint.pack(side="right", padx=(0, self._px(16)))
+        for w in (f, mark, self.pill_status, self.pill_dot, self.pill_hint):
+            w.bind("<Button-1>", lambda _e: self.expand())
+        return f
+
+    def _tab_label(self, parent, text, name):
+        lbl = tk.Label(parent, text=text, bg=BG, fg=MUTED, font=(UI_FONT, 10), cursor="hand2")
+        lbl.bind("<Button-1>", lambda _e: self.show(name))
+        return lbl
+
+    def _build_panel(self):
+        p = tk.Frame(self.root, bg=BG)
+        head = tk.Frame(p, bg=BG)
+        head.pack(fill="x", padx=self._px(16), pady=(self._px(12), self._px(4)))
+        self._mark(head).pack(side="left", padx=(0, self._px(10)))
+        tk.Label(head, text=APP, bg=BG, fg=TEXT, font=("Bahnschrift SemiBold", 14)).pack(side="left")
+        self.dot = self._dot(head)
+        self.dot.pack(side="left", padx=(self._px(10), self._px(5)))
+        self.status = tk.Label(head, text="Ready", bg=BG, fg=MUTED, font=(UI_FONT, 9))
+        self.status.pack(side="left")
+        close = tk.Label(head, text="\uE70E", bg=BG, fg=MUTED, font=(ICON_FONT, 10), cursor="hand2")
+        close.pack(side="right", padx=(self._px(12), 0))
+        close.bind("<Button-1>", lambda _e: self.collapse())
+        self.tabs = {"settings": self._tab_label(head, "Settings", "settings"),
+                     "chat": self._tab_label(head, "Chat", "chat")}
+        for lbl in self.tabs.values():
+            lbl.pack(side="right", padx=(self._px(10), 0))
+
+        self.pages = {"chat": self._chat_tab(p), "settings": self._settings_tab(p)}
+        self.show("chat")
+        return p
+
+    def show(self, name):
+        for key, page in self.pages.items():
+            page.pack_forget()
+            self.tabs[key].config(fg=DOT["idle"] if key == name else MUTED)
+        self.pages[name].pack(fill="both", expand=True)
 
     def set_status(self, state):
         self.state = state
-        self.status.config(text=STATUS[state])
-        self.dot.itemconfig(self.dot_id, fill=DOT[state])
+        for lbl in (self.status, self.pill_status):
+            lbl.config(text=STATUS[state])
+        for dot in (self.dot, self.pill_dot):
+            dot.itemconfig(dot.dot, fill=DOT[state])
 
     def tick(self, now):
         if self.state == "thinking":
-            self.dot.itemconfig(self.dot_id, fill=DOT["thinking"] if int(now * 2.5) % 2 else DOT_DIM)
+            fill = DOT["thinking"] if int(now * 2.5) % 2 else DOT_DIM
+            for dot in (self.dot, self.pill_dot):
+                dot.itemconfig(dot.dot, fill=fill)
 
     # --- chat ---
     def _chat_tab(self, parent):
-        f = ttk.Frame(parent, padding=10)
-        box = ttk.Frame(f)
+        f = ttk.Frame(parent, padding=(self._px(14), self._px(6), self._px(14), self._px(14)))
+        box = tk.Frame(f, bg=BG_RAISED)
         box.pack(fill="both", expand=True)
         self.log = tk.Text(box, wrap="word", state="disabled", relief="flat", height=10,
-                           font=(UI_FONT, 10), bg="#1c1c1c", fg="#e8e6df", padx=12, pady=10,
-                           borderwidth=0, spacing1=2, spacing3=2, cursor="arrow")
+                           font=(UI_FONT, 10), bg=BG_RAISED, fg=TEXT, padx=self._px(14), pady=self._px(10),
+                           borderwidth=0, spacing1=2, spacing3=2, cursor="arrow", highlightthickness=0)
         bar = ttk.Scrollbar(box, command=self.log.yview)
         self.log.config(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
         self.log.pack(side="left", fill="both", expand=True)
-        self.log.tag_config("You", foreground="#a7adbb", font=(UI_FONT, 9, "bold"), spacing1=10)
+        self.log.tag_config("You", foreground=MUTED, font=(UI_FONT, 9, "bold"), spacing1=10)
         self.log.tag_config(APP, foreground=DOT["idle"], font=("Bahnschrift SemiBold", 10), spacing1=10)
-        self.log.tag_config("dim", foreground="#8b909c")
+        self.log.tag_config("dim", foreground=MUTED)
+        self.log.tag_config("bullet", lmargin1=self._px(4), lmargin2=self._px(18), spacing1=3)
 
         self.chips = ttk.Frame(f)
-        self.chips.pack(fill="x", pady=(10, 0))
-        ttk.Label(self.chips, text="Try asking", foreground="#8b909c").pack(anchor="w", pady=(0, 4))
+        self.chips.pack(fill="x", pady=(self._px(10), 0))
+        ttk.Label(self.chips, text="Try asking", foreground=MUTED).pack(anchor="w", pady=(0, 4))
         for q in SUGGESTIONS:
             ttk.Button(self.chips, text=q, command=lambda q=q: self.send(q)).pack(anchor="w", pady=2)
 
         row = ttk.Frame(f)
-        row.pack(fill="x", pady=(10, 0))
+        row.pack(fill="x", pady=(self._px(10), 0))
         self.entry = ttk.Entry(row, font=(UI_FONT, 10))
         self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<Return>", lambda _e: self.send())
@@ -546,7 +821,14 @@ class Panel:
         self.log.config(state="normal")
         if tag in ("You", APP):
             self.log.insert("end", tag + "\n", tag)
-        self.log.insert("end", text, "dim" if tag == "dim" else ())
+        if tag == "dim":
+            self.log.insert("end", text, "dim")
+        else:
+            for line in text.splitlines(keepends=True):
+                if line.lstrip().startswith(("- ", "* ", "• ")):  # bullets get a dot and a hanging indent
+                    self.log.insert("end", "•  " + line.lstrip()[2:], "bullet")
+                else:
+                    self.log.insert("end", line)
         self.log.config(state="disabled")
         self.log.see("end")
 
@@ -567,7 +849,7 @@ class Panel:
 
     # --- settings ---
     def _settings_tab(self, parent):
-        f = ttk.Frame(parent, padding=14)
+        f = ttk.Frame(parent, padding=(self._px(18), self._px(8), self._px(18), self._px(16)))
         f.columnconfigure(1, weight=1)
         self.v = {k: tk.StringVar(value=str(cfg[k])) for k in ("provider", "url", "model", "hotkey", "voice", "whisper")}
         self.v["key"] = tk.StringVar(value=api_key(cfg["url"]))
@@ -590,7 +872,7 @@ class Panel:
         row(3, "Model", self.models, ttk.Button(f, text="↻", width=3, command=self.refresh_models))
         row(4, "API key", ttk.Entry(f, textvariable=self.v["key"], show="•"))
         ttk.Label(f, text="Leave empty for local servers. Model must accept images.",
-                  foreground="#9ca3af", wraplength=260).grid(row=5, column=1, columnspan=2, sticky="w")
+                  foreground=MUTED, wraplength=260).grid(row=5, column=1, columnspan=2, sticky="w")
         self.privacy = ttk.Label(f, text=privacy_note(cfg["url"]), foreground=DOT["idle"], wraplength=260)
         self.privacy.grid(row=6, column=1, columnspan=2, sticky="w", pady=(4, 0))
         self.v["url"].trace_add("write", lambda *_: self._url_changed())
@@ -608,7 +890,7 @@ class Panel:
         btns.grid(row=13, column=0, columnspan=3, sticky="ew", pady=(20, 0))
         ttk.Button(btns, text="Test connection", command=self.test).pack(side="left")
         ttk.Button(btns, text="Save", style="Accent.TButton", command=self.save).pack(side="right")
-        self.note = ttk.Label(f, text="", foreground="#9ca3af", wraplength=380)
+        self.note = ttk.Label(f, text="", foreground=MUTED, wraplength=380)
         self.note.grid(row=14, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         threading.Thread(target=lambda: ui.put(("voices", installed_voices())), daemon=True, name="voices").start()
@@ -646,6 +928,7 @@ class Panel:
             self.note.config(text=f"Couldn't save settings: {e}")
             return
         self.note.config(text="Saved.")
+        self.pill_hint.config(text=f"Hold {cfg['hotkey']} to ask")
 
     def background(self, label, fn):
         self.note.config(text=label)
@@ -703,8 +986,9 @@ def main():
     log.info("starting; brain %s at %s", cfg["model"], cfg["url"])
     root = tk.Tk()
     root.report_callback_exception = lambda *exc: log.error("UI callback failed", exc_info=exc)
-    panel = Panel(root)
+    panel = Notch(root)
     bud = buddy.Buddy(root, mic_level=lambda: mic.level, show_idle=lambda: cfg["buddy"])
+    ink = buddy.Ink(root)
     tray = tray_icon()
     step_errors = [0]
 
@@ -712,19 +996,50 @@ def main():
         if kind == "state":
             bud.set_state(data)
             panel.set_status(data)
-        elif kind == "reply":
+            if data == "listening" and panel.passive:
+                panel.collapse()
+        elif kind == "reply":  # errors and other one-line replies
+            ink.clear()
             bud.say(*data, rate=cfg["rate"], paused=paused.is_set())
             panel.set_status(rest_state())
             panel.write(APP, data[0] + "\n\n")
+        elif kind == "answer":
+            ink.clear()
+            panel.set_status(rest_state())
+            panel.write(APP, answer_text(data) + "\n\n")
+            if data["details"]:
+                panel.expand(focus=False)
+            if data["say"]:
+                bud.say(data["say"], rate=cfg["rate"], paused=paused.is_set(), sticky=bool(data["steps"]))
+        elif kind == "step":
+            i, n, st, rect = data
+            label = st["label"] or None
+            if n > 1:
+                label = f"{i + 1}. {label}" if label else f"Step {i + 1}"
+            text = st["say"] or st["label"] or "Here."
+            if rect is None or st["mark"] == "none":
+                bud.say(text, label, rate=cfg["rate"], paused=paused.is_set(), sticky=True)
+            elif st["mark"] == "point":
+                centre = ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
+                bud.say(text, label, centre, rate=cfg["rate"], paused=paused.is_set(), sticky=True)
+            else:
+                start = buddy.ink_path(st["mark"], rect)[0][0]
+                bud.say(text, label, tuple(start), rate=cfg["rate"], paused=paused.is_set(), sticky=True)
+                ink.add(st["mark"], rect, delay=bud.flight[4] if bud.flight else 0.0)
+        elif kind == "done":
+            bud.finish()
         elif kind == "notice":  # app messages: bubble + chat, never spoken
             bud.say(data, paused=paused.is_set())
             panel.write("dim", data + "\n")
         elif kind == "log":
             panel.write(data[0], data[1] + "\n\n")
         elif kind == "escape":
-            cancel.set()  # stops a question that's still thinking
+            cancel.set()  # stops a question that's still thinking, or an answer being presented
             bud.dismiss()
+            ink.fade()
             stop_speaking()
+            if panel.passive:
+                panel.collapse()
         elif kind == "note":
             panel.note.config(text=data)
         elif kind == "models":
@@ -734,7 +1049,7 @@ def main():
             if not cfg["voice"] and data:
                 panel.v["voice"].set(data[0])
         elif kind == "open":
-            root.deiconify(); root.lift(); root.focus_force()
+            panel.expand()
 
     def pump():
         while not ui.empty():
@@ -747,7 +1062,13 @@ def main():
             except Exception:
                 log.exception("handling %r failed", kind)
         try:
+            pen = ink.pen()
+            if pen is not None and bud.flight is None:
+                bud.ride(pen)  # the arrow holds the pen while a mark is drawn
+            if bud.bubble is None and ink.marks:
+                ink.fade()     # the drawing leaves with the answer
             bud.step()
+            ink.step()
             panel.tick(time.perf_counter())
         except Exception:
             step_errors[0] += 1

@@ -286,7 +286,9 @@ class Buddy:
         if state in ("listening", "thinking"):
             self.bubble = None
 
-    def say(self, text, label=None, target=None, rate=0, paused=False):
+    def say(self, text, label=None, target=None, rate=0, paused=False, sticky=False):
+        """Show a bubble (flying to `target` first). A sticky bubble stays until the next
+        say() or finish(), so a step-by-step answer controls its own pace."""
         self.state = "paused" if paused else "idle"
         self.cps = 13.0 * (1 + 0.1 * rate)
         self.bubble = Bubble(text, label)
@@ -297,7 +299,18 @@ class Buddy:
             self.at_target = np.array(target, float)
             if self.flight:  # bubble opens once the arrow has landed
                 self.bubble_t0 += self.flight[4]
-        self.hold_until = self.bubble_t0 + len(self.bubble.text) / self.cps + 3.5
+        self.hold_until = math.inf if sticky else self.bubble_t0 + len(self.bubble.text) / self.cps + 3.5
+
+    def finish(self):
+        """End of a presented answer: let the last bubble linger a moment, then go."""
+        if self.bubble and self.hold_until == math.inf:
+            now = time.perf_counter()
+            self.hold_until = max(now, self.bubble_t0 + len(self.bubble.text) / self.cps) + 3.0
+
+    def ride(self, point):
+        """Follow the ink pen's tip while a mark is being drawn."""
+        if self.bubble is not None:
+            self.at_target = np.array(point, float)
 
     def dismiss(self):
         if self.bubble and self.fade_t0 is None:
@@ -496,3 +509,165 @@ class Buddy:
         x = tip_local[0] - img.width - gap[0] + px(10) if flip_x else tip_local[0] + gap[0]
         y = tip_local[1] - img.height - gap[1] + px(10) if flip_y else tip_local[1] + gap[1]
         canvas.alpha_composite(img, (max(0, round(x)), max(0, round(y))))
+
+
+# ---------- ink: hand-drawn marks on the screen ----------
+INK_W = 4.5  # stroke width, design px
+
+
+def _bezier(p0, p1, p2, n):
+    t = np.linspace(0, 1, n)[:, None]
+    return (1 - t) ** 2 * p0 + 2 * (1 - t) * t * p1 + t ** 2 * p2
+
+
+def ink_path(kind, rect):
+    """Strokes (list of Nx2 point arrays, desktop px) for a mark around `rect` = (x1, y1, x2, y2).
+    Every mark starts and ends near the element's bottom-right, so the buddy and its bubble
+    end up beside the element instead of on top of it."""
+    x1, y1, x2, y2 = rect
+    w, h = x2 - x1, y2 - y1
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    pad = 8 * DPI
+    wobble = (int(x1 * 7 + y1 * 13) % 628) / 100  # same element -> same hand-drawn wobble
+    if kind == "circle":
+        rx, ry = w / 2 + pad + w * 0.06, h / 2 + pad + h * 0.12
+        t = np.linspace(0, 1, 72)
+        a = math.radians(35) - 2 * math.pi * 1.07 * t  # a little more than once round, like a pen
+        r = 1 + 0.035 * np.sin(3 * a + wobble)
+        return [np.column_stack([cx + rx * r * np.cos(a), cy + ry * r * np.sin(a)])]
+    if kind == "box":
+        bx1, by1, bx2, by2 = x1 - pad, y1 - pad, x2 + pad, y2 + pad
+        rad = min(10 * DPI, (bx2 - bx1) / 4, (by2 - by1) / 4)
+        pts = []
+        corners = [((bx2 - rad, by2 - rad), 0), ((bx1 + rad, by2 - rad), 90),
+                   ((bx1 + rad, by1 + rad), 180), ((bx2 - rad, by1 + rad), 270)]
+        for (ccx, ccy), start in corners:  # bottom-right first, clockwise on screen
+            for deg in np.linspace(start, start + 90, 8):
+                pts.append((ccx + rad * math.cos(math.radians(deg)), ccy + rad * math.sin(math.radians(deg))))
+        pts.append(pts[0])
+        pts.append((pts[0][0], pts[0][1] - min(14 * DPI, (by2 - by1) / 3)))  # overshoot past the start
+        return [np.array(pts)]
+    if kind == "underline":
+        t = np.linspace(0, 1, 24)
+        y = y2 + 5 * DPI + np.sin(math.pi * t) * 2 * DPI
+        return [np.column_stack([x1 - 4 * DPI + (w + 8 * DPI) * t, y])]
+    if kind == "arrow":
+        sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        tail = np.array([x2 + 80 * DPI, y2 + 60 * DPI])
+        if tail[0] > sw - 20 * DPI:
+            tail[0] = x1 - 80 * DPI
+        if tail[1] > sh - 20 * DPI:
+            tail[1] = y1 - 60 * DPI
+        head = np.array([min(max(tail[0], x1 - pad / 2), x2 + pad / 2),
+                         min(max(tail[1], y1 - pad / 2), y2 + pad / 2)])
+        d = head - tail
+        normal = np.array([-d[1], d[0]]) / max(1e-6, float(np.hypot(*d)))
+        shaft = _bezier(tail, tail + d * 0.5 + normal * float(np.hypot(*d)) * 0.12, head, 24)
+        ang = math.atan2(*(head - shaft[-4])[::-1])
+        wings = [np.array([head, head - 15 * DPI * np.array([math.cos(ang + s), math.sin(ang + s)])])
+                 for s in (0.5, -0.5)]
+        return [shaft] + wings
+    return []
+
+
+class Ink:
+    """A see-through layer that draws marks with a pen animation, then fades them out.
+    Redraws only while something is moving."""
+
+    FADE = 0.35
+
+    def __init__(self, root):
+        self.layer = LayeredWindow(root)
+        self.marks, self.fade_t0, self.box, self.shown_static = [], None, None, False
+
+    def clear(self):
+        self.marks, self.fade_t0, self.shown_static = [], None, False
+        self.layer.show(Image.new("RGBA", (1, 1)), -10, -10)
+
+    def add(self, kind, rect, delay=0.0):
+        lines = ink_path(kind, rect)
+        if not lines:
+            return
+        lengths = [float(np.sum(np.hypot(*np.diff(ln, axis=0).T))) for ln in lines]
+        total = sum(lengths)
+        self.marks.append({"lines": lines, "lengths": lengths, "total": total,
+                           "t0": time.perf_counter() + delay,
+                           "dur": min(0.9, max(0.35, total / (1100 * DPI)))})
+        allpts = np.vstack([ln for m in self.marks for ln in m["lines"]])
+        margin = INK_W * 3 * DPI
+        self.box = (*(allpts.min(axis=0) - margin), *(allpts.max(axis=0) + margin))
+        self.fade_t0, self.shown_static = None, False
+
+    def fade(self):
+        if self.marks and self.fade_t0 is None:
+            self.fade_t0 = time.perf_counter()
+
+    @staticmethod
+    def _progress(m, now):
+        t = min(1.0, max(0.0, (now - m["t0"]) / m["dur"]))
+        return 4 * t ** 3 if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2  # ease in-out
+
+    @staticmethod
+    def _partial(m, p):
+        """The strokes drawn so far at progress p, and the pen tip."""
+        left, out, tip = p * m["total"], [], None
+        for ln, L in zip(m["lines"], m["lengths"]):
+            if left <= 0:
+                break
+            if left >= L:
+                out.append(ln)
+                tip = ln[-1]
+                left -= L
+                continue
+            seg = np.hypot(*np.diff(ln, axis=0).T)
+            cum = np.concatenate([[0], np.cumsum(seg)])
+            i = int(np.searchsorted(cum, left)) - 1
+            f = (left - cum[i]) / max(seg[i], 1e-6)
+            tip = ln[i] + (ln[i + 1] - ln[i]) * f
+            out.append(np.vstack([ln[:i + 1], tip]))
+            left = 0
+        return out, tip
+
+    def pen(self):
+        """Where the pen is right now, while a mark is being drawn; else None."""
+        now = time.perf_counter()
+        for m in reversed(self.marks):
+            if m["t0"] <= now < m["t0"] + m["dur"]:
+                return self._partial(m, self._progress(m, now))[1]
+        return None
+
+    def step(self):
+        if not self.marks:
+            return
+        now = time.perf_counter()
+        moving = self.fade_t0 is not None or any(now < m["t0"] + m["dur"] + 0.05 for m in self.marks)
+        if not moving and self.shown_static:
+            return
+        alpha = 1.0
+        if self.fade_t0 is not None:
+            alpha = 1 - (now - self.fade_t0) / self.FADE
+            if alpha <= 0:
+                return self.clear()
+        bx1, by1, bx2, by2 = self.box
+        W, H = int((bx2 - bx1) * SS) + 2, int((by2 - by1) * SS) + 2
+        canvas = Image.new("RGBA", (W, H))
+        d = ImageDraw.Draw(canvas)
+        under, over = round(INK_W * 2.1 * DPI * SS), round(INK_W * DPI * SS)
+        for m in self.marks:
+            p = self._progress(m, now)
+            if p <= 0:
+                continue
+            for ln in self._partial(m, p)[0]:
+                pts = [tuple(v) for v in (ln - (bx1, by1)) * SS]
+                if len(pts) < 2:
+                    continue
+                for width, color in ((under, (10, 14, 24, 80)), (over, MARIGOLD + (255,))):
+                    d.line(pts, fill=color, width=width, joint="curve")
+                    r = width / 2
+                    for x, y in (pts[0], pts[-1]):  # round caps
+                        d.ellipse((x - r, y - r, x + r, y + r), fill=color)
+        frame = canvas.reduce(SS)
+        if alpha < 1:
+            frame.putalpha(frame.getchannel("A").point(lambda v: int(v * alpha)))
+        self.layer.show(frame, bx1, by1)
+        self.shown_static = not moving
