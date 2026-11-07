@@ -53,6 +53,17 @@ def wrap(words, f, max_w):
 INK_W = 4.5  # stroke width, design px
 
 
+_hand = {}
+
+
+def hand_font(size):
+    """Handwriting for notes Pointy writes on the screen (Ink Free; Segoe Print if it's missing)."""
+    size = round(size)
+    if size not in _hand:
+        _hand[size] = font("Inkfree.ttf", size, fallback="segoepr.ttf")
+    return _hand[size]
+
+
 def card(width, height, radius, alpha=247, pad=None, shadow=110, blur=5, drop=3):
     """An ink-blue rounded card with a soft drop shadow, on a transparent canvas with `pad` all round.
     Speech bubbles, the thinking bubble and the sketch card are all one of these."""

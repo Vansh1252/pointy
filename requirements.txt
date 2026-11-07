@@ -3,6 +3,7 @@ keyring==25.7.0
 mss==10.2.0
 numpy==2.5.4
 pillow==13.0.0
+piper-tts==1.8.0
 pynput==1.8.2
 pystray==0.19.5
 sounddevice==0.5.6

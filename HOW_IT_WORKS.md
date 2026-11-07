@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 .venv\Scripts\pythonw pointy.py      # normal start, no console
 .venv\Scripts\python pointy.py       # same, with the log in the console
-.venv\Scripts\python test_pointy.py  # 50 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 60 checks, no real model, microphone or screen needed
 ```
 
 `pointy.py` is a six-line launcher. All the code is in the `app/` package, and the entry point is `app/main.py`.
@@ -46,7 +46,7 @@ Each module has one job. The groups below follow the path a question takes.
 | Module | Job |
 |---|---|
 | `ears.py` | The microphone stream, and Whisper speech-to-text (GPU first, CPU if the GPU fails). |
-| `mouth.py` | One Windows speech engine that stays running, so the voice starts right away. |
+| `mouth.py` | Speech output with two engines behind one `speaker`: natural Piper voices (made on the CPU, played sentence by sentence) and Windows voices (one engine kept running). |
 | `hotkeys.py` | Global keys: hold Ctrl + Shift to ask, Ctrl + Alt to dictate, Esc, and Enter/Esc to approve actions. |
 | `hands.py` | Clicks, typing, key presses and scrolling for "act for you", and pasting dictation. |
 | `conversation.py` | The worker thread: turns a question into an answer and presents it, runs act-for-you, and runs background tasks. |
@@ -64,7 +64,7 @@ Each module has one job. The groups below follow the path a question takes.
 | `layered.py` | A click-through, always-on-top window that shows an image with see-through pixels. Everything drawn over your screen uses it. |
 | `buddy.py` | The marigold arrow and its speech bubbles. |
 | `marks.py` | Hand-drawn circles, boxes, underlines and arrows around things on screen. |
-| `sketches.py` | Diagrams and bar charts drawn on a card to explain an idea. |
+| `sketches.py` | Diagrams, charts and pictures drawn on a card (flow, timeline, mind map, bar, pie, line, picture), and freehand shapes and handwritten notes drawn straight on the screen. |
 
 Two conventions keep the modules apart:
 - **Import modules, not names:** write `from . import brain`, then call `brain.ask(...)`. Tests can then swap in a fake `brain.ask`, and it's always obvious where a function lives. The one exception is `cfg`, imported directly because it's never replaced, only updated.
@@ -164,8 +164,23 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - Pointy searches DuckDuckGo's HTML page (no key needed), fetches the top 2 results, and asks the model again with the text.
 - Only the search words leave your PC.
 
+**Hearing what you say** (`ears.py`)
+- Whisper is given a list of Pointy's own words (`HOTWORDS`), so "draw", "circle", "diagram" and the rest are less likely to be misheard.
+- While you hold the key, `ears.live_preview` re-transcribes what you've said so far about once a second with the small `tiny.en` model, and the bubble shows it. After you let go, the bubble shows the final "Heard" text until the answer replaces it.
+
+**Natural voice** (`mouth.py`)
+- `NaturalSpeaker` loads a Piper voice (downloaded once into `%APPDATA%\Pointy\voices`), turns each sentence into audio, and plays it as soon as it's ready. Once warmed up, the voice starts about 0.2–0.4 s after the answer arrives, even on a laptop CPU.
+- `Voices` picks the engine from the voice id (`natural:...` or a Windows voice name) and makes sure two voices never speak at once.
+
+**Drawing on the screen** (the `draw` field, `sketches.drawing_layout`)
+- The model returns up to 8 shapes (circle, box, underline, line, arrow, check, cross, note), each with optional handwritten text and a sentence to speak. Pointy tells it where your mouse is, so "here" works.
+- Freehand drawings reuse the sketch engine (same pen, reveal and fade), on a second canvas with no card behind it. Notes use the Ink Free handwriting font with a dark edge, so they're readable on light and dark screens.
+- An answer with a diagram never also gets freehand shapes.
+
 **Drawings** (`sketches.py`)
-- `sketch_layout` puts a flow's boxes into columns by following the arrows (loops back to the same box are ignored), and shrinks a wide diagram to fit the screen.
+- `sketch_layout` sends each kind to its own small layout function (`_flow`, `_timeline`, `_mindmap`, `_bars`, `_pie`, `_line`). Flows put boxes into columns by following the arrows (loops back to the same box are ignored), and wide drawings shrink to fit the screen.
+- Pictures (`kind: "picture"`): the answer only names what to draw. `conversation.picture` then asks the model for an SVG line drawing (`brain.draw_picture`, text only, no screenshot) while the intro is spoken, and `sketches.svg_strokes` turns its circles, rects, lines, polygons and paths into pen strokes. Fills, text and rotations are ignored.
+- Small models sometimes put a chart's numbers in the box text ("This is 60% of the time"); `replies.parse_sketch` pulls them out so the chart still draws.
 - `Sketch` draws one box at a time while its sentence is spoken, and the buddy holds the pen. The card stays up for 20 s.
 
 **Background tasks** (`tasks.py`)
@@ -212,7 +227,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 50 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 60 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,

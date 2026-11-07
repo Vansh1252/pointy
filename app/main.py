@@ -42,6 +42,8 @@ def main():
     ink = marks.Ink(root)
     stroke_ink = marks.Ink(root)  # the user's own circle while they ask
     sketch = sketches.Sketch(root)     # diagrams and charts Pointy draws to explain
+    doodle = sketches.Sketch(root)     # freehand shapes and notes drawn straight on the screen
+    canvases = (sketch, doodle)
     tray = trayicon.tray_icon()
     step_errors = [0]
 
@@ -63,13 +65,15 @@ def main():
             if data in ("idle", "paused"):
                 stroke_ink.clear()
             if data in ("listening", "dictating"):
-                sketch.fade()  # a new question clears the last drawing
+                for c in canvases:
+                    c.fade()  # a new question clears the last drawings
             if data == "listening" and panel.passive:
                 panel.collapse()
         elif kind == "reply":  # errors and other one-line replies
             ink.clear()
             stroke_ink.clear()
-            sketch.fade()
+            for c in canvases:
+                c.fade()
             bud.say(*data, rate=cfg["rate"], paused=bus.paused.is_set())
             panel.set_status(bus.rest_state())
             panel.write(config.APP, data[0] + "\n\n")
@@ -80,6 +84,11 @@ def main():
         elif kind == "stroke":  # released: keep a real circle until the answer comes, drop a scribble
             if data is None:
                 stroke_ink.clear()
+        elif kind == "hearing":  # live words while the user is still speaking
+            if ears.mic.recording.is_set():
+                bud.say(data, "Hearing", rate=cfg["rate"], paused=bus.paused.is_set(), sticky=True)
+        elif kind == "heard":  # the final words, until the answer replaces them
+            bud.say(data, "Heard", rate=cfg["rate"], paused=bus.paused.is_set(), sticky=True)
         elif kind == "say_early":  # the answer's first line, while the model is still writing the rest
             bud.say(data, rate=cfg["rate"], paused=bus.paused.is_set(), sticky=True)
         elif kind == "sketch":
@@ -106,12 +115,22 @@ def main():
             if not ears.mic.recording.is_set() and not mouth.speaker.busy:  # don't talk over the user or another answer
                 mouth.speak("Your background task is done." if result["ok"] else "Your background task stopped.")
             bud.say(("Task done: " if result["ok"] else "Task ended: ") + result["summary"], paused=bus.paused.is_set())
+        elif kind == "drawing":
+            doodle.start_drawing(data)
+        elif kind == "draw_part":  # one shape is drawn (with its sentence, if any); the arrow holds the pen
+            piece_id, shape = data
+            doodle.reveal(piece_id)
+            if shape["say"]:
+                bud.say(shape["say"], rate=cfg["rate"], paused=bus.paused.is_set(), sticky=True)
+        elif kind == "drawing_done":
+            doodle.linger(20)
         elif kind == "sketch_done":
             sketch.linger(20)
         elif kind == "answer":
             stroke_ink.clear()
             ink.clear()
-            sketch.clear()
+            for c in canvases:
+                c.clear()
             panel.set_status(bus.rest_state())
             panel.write(config.APP, replies.answer_text(data) + "\n\n")
             if len(data["details"]) > 280:  # a real written explanation: say it's there, don't pop it open
@@ -167,7 +186,8 @@ def main():
             bus.cancel.set()  # stops a question that's still thinking, or an answer being presented
             bud.dismiss()
             ink.fade()
-            sketch.fade()
+            for c in canvases:
+                c.fade()
             mouth.stop_speaking()
             if panel.passive:
                 panel.collapse()
@@ -211,14 +231,15 @@ def main():
                 if fullscreen[0]:
                     root.deiconify()
                 panel.expand()
-            pen = ink.pen() or sketch.pen()
+            pen = ink.pen() or next((p for c in canvases if (p := c.pen()) is not None), None)
             if pen is not None and bud.flight is None:
                 bud.ride(pen)  # the arrow holds the pen while a mark is drawn
             if bud.bubble is None and ink.marks:
                 ink.fade()     # the drawing leaves with the answer
             bud.step()
             ink.step()
-            sketch.step()
+            for c in canvases:
+                c.step()
             panel.tick(time.perf_counter())
         except Exception:
             step_errors[0] += 1
@@ -236,6 +257,7 @@ def main():
     listener.start()
     conversation.start_worker()
     threading.Thread(target=ears.whisper, daemon=True, name="warmup").start()
+    threading.Thread(target=ears.preview_model, daemon=True, name="preview-warmup").start()
     threading.Thread(target=mouth.speaker.warm_up, daemon=True, name="speech-warmup").start()
     brain.prewarm(force=True)
     pump()

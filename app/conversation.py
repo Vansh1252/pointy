@@ -194,15 +194,44 @@ def answer(text, region=None):
         present(reply, geom)
 
 
+def picture(sk, intro):
+    """Ask for the drawing while the intro is spoken, then show it. The sketch spec with its strokes, or None."""
+    box = {}
+    def fetch():
+        try:
+            box["ok"] = brain.draw_picture(sk["title"])
+        except Exception as e:
+            log.exception("couldn't draw %r", sk["title"])
+            box["err"] = e
+    t = threading.Thread(target=fetch, daemon=True, name="picture")
+    t.start()
+    say_once(intro)
+    if t.is_alive():
+        bus.ui.put(("state", "thinking"))
+        bus.ui.put(("notice_quiet", f"Drawing {sk['title']}..."))
+    run_cancellable(t.join)
+    if bus.cancel.is_set():
+        return None
+    if "ok" not in box:
+        bus.ui.put(("notice_quiet", f"I couldn't draw {sk['title']} this time. Try asking again."))
+        return None
+    sk = {**sk, "picture": box["ok"]}
+    bus.ui.put(("sketch", sk))
+    return sk
+
+
 def present(reply, geom):
     """Speak the intro, then show and speak each step in turn. The UI thread does the drawing."""
     steps = reply["steps"]
     bus.ui.put(("answer", reply))
     sk = reply.get("sketch")
-    if sk:
-        bus.ui.put(("sketch", sk))
-    say_once(reply["say"])
-    if sk and sk["kind"] == "flow":
+    if sk and sk["kind"] == "picture":
+        sk = picture(sk, reply["say"])  # speaks the intro while the drawing is made
+    else:
+        if sk:
+            bus.ui.put(("sketch", sk))
+        say_once(reply["say"])
+    if sk and sk["kind"] in ("flow", "timeline", "mindmap"):
         for n in sk["nodes"]:
             if bus.cancel.is_set():
                 return
@@ -212,6 +241,17 @@ def present(reply, geom):
                 time.sleep(0.9)  # let a box without a sentence finish drawing
     if sk:
         bus.ui.put(("sketch_done", None))
+    shapes = [{**s, "rect": replies.to_rect(s["box"], geom)} for s in reply.get("draw") or []]
+    if shapes:
+        bus.ui.put(("drawing", shapes))
+        for i, s in enumerate(shapes):
+            if bus.cancel.is_set():
+                return
+            bus.ui.put(("draw_part", (f"shape{i}", s)))
+            say_once(s["say"])
+            if not s["say"]:
+                time.sleep(0.6)  # let a silent shape finish drawing
+        bus.ui.put(("drawing_done", None))
     for i, st in enumerate(steps):
         if bus.cancel.is_set():
             return
@@ -249,6 +289,7 @@ def worker():
                 if not text or bus.cancel.is_set():
                     bus.ui.put(("state", bus.rest_state()))
                     continue
+                bus.ui.put(("heard", text))
                 if kind == "dictate":
                     bus.ui.put(("type", text))
                     continue

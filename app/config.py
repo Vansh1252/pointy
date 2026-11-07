@@ -47,7 +47,7 @@ MIN_TALK = 0.35  # seconds; a shorter hold is an accidental tap, not a question
 WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "small", "medium", "large-v3"]
 RATE_RANGE = (-5, 5)
 DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b-instruct",
-            "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "", "rate": 0, "whisper": "small.en", "buddy": True,
+            "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "natural:en_US-lessac-medium", "rate": 0, "whisper": "small.en", "buddy": True,
             "confirm_actions": True, "web_search": True}
 
 

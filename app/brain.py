@@ -11,6 +11,8 @@ from . import pagetext
 from . import prompts
 from . import replies
 from . import screen
+from . import sketches
+from . import win32
 from .config import cfg
 
 log = logging.getLogger("pointy")
@@ -52,6 +54,10 @@ def ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
     else:
         b64, geom = screen.screenshot()
         images = [b64]
+    mx, my = win32.cursor_pos()
+    left, top, w, h = geom
+    if 0 <= mx - left < w and 0 <= my - top < h:  # so "draw it here" means where the mouse is
+        text += prompts.MOUSE_NOTE.format(x=round((mx - left) / w * 1000), y=round((my - top) / h * 1000))
     context = ""  # page text and search results: the part we can trim if the model's context is small
     if reuse_page:
         if last_page[0]:
@@ -119,3 +125,18 @@ def ask_next(task, done):
     if act["action"] == "none":
         act["action"] = "stuck"
     return act, geom
+
+
+def draw_picture(what):
+    """A line drawing of `what` from the model, as svg_strokes output. Text only (no screenshot), so it's quicker."""
+    t = time.perf_counter()
+    raw = llm.chat({
+        "model": cfg["model"],
+        "messages": [{"role": "user", "content": prompts.PICTURE.format(what=what)}],
+        "temperature": 0.2,
+        "max_tokens": 1200,
+        "stream": False,
+    })
+    lines, box = sketches.svg_strokes(raw)
+    log.info("drew %r with %d strokes in %.1fs", what, len(lines), time.perf_counter() - t)
+    return lines, box

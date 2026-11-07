@@ -14,7 +14,10 @@ You can change the shortcut in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 o
 - **Remember you**: tell it lasting facts ("remember that I work at Webvoltz", "I prefer short answers") and it uses them in every answer. "Forget that…" removes a memory. The **Memory** tab in the notch lists everything it remembers, with a Forget link on each one. Memories are stored in `%APPDATA%\Pointy\memory.json` and sent to your model server with each question. It never stores passwords or card numbers.
 - **Background tasks**: hand off a bigger job ("research the best local vision models and write me a report", "make a spreadsheet comparing these laptops") and keep working while Pointy does it. A worker searches the web, reads pages, and saves `.md` reports or `.csv` spreadsheets (they open in Excel) into `Documents\Pointy\Tasks\<date> <job>\`. Progress shows in the chat with a **Stop task** link; when it's done Pointy tells you, and the chat has an **Open folder** link. The worker can only search, read web pages, and write files in its own folder: no programs, no other files on your PC. One task runs at a time; others wait their turn.
 - **Starts talking sooner**: answers are streamed, so Pointy starts speaking as soon as the first spoken line is written, while the model is still writing the explanation, steps or drawing.
-- **Explain with a drawing**: ask how something works, or ask for a diagram or chart ("explain encoder-decoder models with a drawing"), and Pointy sketches it on an ink-blue card in the middle of the screen. A **flow** has 2–6 boxes joined by arrows, and each box is drawn while the voice explains that part, with the arrow holding the pen. A **bar chart** compares 2–8 numbers. The card stays up for about 20 s afterwards, and Esc or your next question clears it. It can't be clicked and is hidden from Pointy's own screenshots.
+- **Explain with a drawing**: ask how something works, or ask for a diagram or chart, and Pointy sketches it on an ink-blue card in the middle of the screen. It can draw a **flow** (boxes and arrows), a **timeline**, a **mind map**, **bar**, **pie** and **line charts**, and **pictures** of things ("draw a ship"). A picture is a second request to the model for a line drawing (SVG), so it takes longer (about 30-60 s on an 8B model), and how good it looks depends on the model. For flows, timelines and mind maps, each part is drawn while the voice explains it, with the arrow holding the pen. The card stays up for about 20 s; Esc or your next question clears it.
+- **Draw on your screen**: ask it to mark things up ("draw a circle here and write 'check'", "cross out the due date and write 'paid'") and it draws circles, boxes, underlines, lines, arrows, ticks, crosses and **handwritten notes** right on the screen. "Here" means where your mouse is.
+- **Shows what it hears**: while you hold the key, the bubble shows your words as you speak, so you can spot a mishearing before it answers. After you let go, it shows what it heard until the answer comes.
+- **Natural voice**: answers are read by a natural-sounding neural voice that runs on your PC (no internet needed after a one-time ~63 MB download). Pick Lessac, Ryan or Amy (US) or Jenny or Alan (UK) in Settings, or a Windows voice.
 - **Draw on your screen**: answers can come with up to 5 steps. For each step the arrow flies over and draws a hand-drawn **circle**, **box**, **underline** or **arrow** around the right thing while it speaks that step. The drawing fades when the answer ends. Press Esc, or start a new question, to stop it.
 - **Point at things**: the marigold arrow flies along a curve to the button or menu it's describing, lands with a ripple, and opens a bubble. The words appear in time with the voice. Press **Esc** to cancel a question that's still thinking, or to dismiss an answer.
 - **Talk back** in a Windows voice. You can pick the voice and speed.
@@ -71,6 +74,8 @@ OLLAMA_CONTEXT_LENGTH=16384 ollama serve
 (On Windows: `setx OLLAMA_CONTEXT_LENGTH 16384`, then restart Ollama. An 8B model at 16K needs about 2 GB more memory.)
 
 ## Speech model
+Pointy listens for its own words (draw, circle, diagram, chart, and so on), so they're less likely to be misheard. A small, fast model (`tiny.en`) shows your words live while you speak; the model below does the accurate final transcription.
+
 Settings → Speech model. `small.en` is the default (about 6 s for a 7 s question on a 4-core laptop CPU). Use `small` or `medium` if you mix Hindi or another language into your English; they translate what you say into English for the model. `base.en` is faster but mishears more.
 
 ## When something goes wrong
@@ -80,4 +85,4 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard, how long speech-t
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 50 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 60 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.

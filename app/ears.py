@@ -38,12 +38,62 @@ def whisper():
         return _whisper
 
 
+PREVIEW_MODEL = "tiny.en"  # fast enough to re-run every second while you speak
+_preview, _preview_lock = None, threading.Lock()
+
+
+def preview_model():
+    """The live-preview model, loaded on first use. None if it can't load: the preview is a nice-to-have."""
+    global _preview
+    with _preview_lock:
+        if _preview is None:
+            from faster_whisper import WhisperModel
+            device = "cpu" if _whisper_cpu else "auto"
+            try:
+                try:
+                    _preview = WhisperModel(PREVIEW_MODEL, device=device, compute_type="int8", local_files_only=True)
+                except Exception:
+                    _preview = WhisperModel(PREVIEW_MODEL, device=device, compute_type="int8")
+            except Exception:
+                log.exception("live preview model unavailable")
+                _preview = False
+        return _preview or None
+
+
+def live_preview(on_text, every=1.0):
+    """While the mic records, transcribe what's been said so far about once a second and pass it on.
+    Runs on its own thread; stops when the recording does."""
+    model = preview_model()
+    last = ""
+    while mic.recording.is_set():
+        time.sleep(every)
+        chunks = list(mic.chunks)
+        if not chunks or not mic.recording.is_set():
+            continue
+        audio = np.concatenate(chunks).flatten()
+        if len(audio) < RATE * 0.8 or model is None:
+            continue
+        try:
+            segs, _ = model.transcribe(audio, language="en", beam_size=1, hotwords=HOTWORDS, temperature=0.0,
+                                       condition_on_previous_text=False)
+            text = " ".join(s.text for s in segs).strip()
+        except Exception:
+            log.exception("live preview failed")
+            return
+        if text and text != last and mic.recording.is_set():
+            last = text
+            on_text(text)
+
+
 def transcribe(audio):
     global _whisper, _whisper_cpu
     english_only = cfg["whisper"].endswith(".en")
     opts = {"language": "en"} if english_only else {"task": "translate"}  # any language -> English text
     def run():
-        segs, _ = whisper().transcribe(audio, vad_filter=True, **opts)
+        # One decoding pass: Whisper's default retries at higher temperatures when unsure, which turned 13 s of
+        # speech into 90 s of work on a laptop CPU (and repeated words). Not chaining segments stops loops too.
+        segs, _ = whisper().transcribe(audio, vad_filter=True, hotwords=HOTWORDS, temperature=0.0,
+                                       condition_on_previous_text=False, **opts)
         return " ".join(s.text for s in segs).strip()  # segs is lazy: errors surface here
     try:
         return run()
@@ -57,6 +107,9 @@ def transcribe(audio):
         return run()
 
 
+# Words Pointy hears often that Whisper may not expect; listing them makes them more likely to be heard right.
+HOTWORDS = ("Pointy, draw, circle, box, underline, arrow, diagram, sketch, chart, explain, summarise, "
+            "screenshot, click, type, step, remember, forget, search, report, spreadsheet")
 NO_MIC = "No microphone found. You can still type questions in the Pointy window."
 
 

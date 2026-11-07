@@ -658,6 +658,159 @@ def test_the_early_line_is_not_spoken_twice():
         mouth.speak, mouth.speaker.wait, mouth.speak_wait = real
     assert said == ["Click the blue Save button."], said  # said once, early; never repeated
 
+def test_live_preview_shows_words_while_speaking_then_stops():
+    class FakeModel:
+        def transcribe(self, audio, **kw):
+            assert "hotwords" in kw
+            words = ["Pointy", "draw", "a", "diagram"][:max(1, int(len(audio) / 16000))]
+            return [type("Seg", (), {"text": " ".join(words)})()], None
+    real = ears.preview_model
+    ears.preview_model = lambda: FakeModel()
+    seen = []
+    try:
+        ears.mic.start("ask")
+        th = threading.Thread(target=ears.live_preview, args=(seen.append, 0.05))
+        th.start()
+        for _ in range(4):  # one second of audio, four times
+            ears.mic.chunks.append(np.zeros((16000, 1), "float32"))
+            time.sleep(0.12)
+        ears.mic.stop()
+        th.join(2)
+    finally:
+        ears.preview_model = real
+    assert not th.is_alive()  # stops with the recording
+    assert seen[0] == "Pointy" and seen[-1] == "Pointy draw a diagram" and len(seen) == len(set(seen))  # no repeats
+
+def test_natural_voice_starts_fast_and_stops_on_esc():
+    sp = mouth.NaturalSpeaker()
+    sp.volume = 0  # silent
+    voice = "natural:en_US-lessac-medium"
+    sp.warm_up(voice)
+    never = threading.Event()
+    t = time.perf_counter()
+    job = sp.say("Here is how to save this invoice.", voice, 0)
+    assert sp.wait(job, never)
+    assert sp.started[job["id"]] - t < 1.0, sp.started[job["id"]] - t  # sound within a second, even on a CPU
+    long_line = sp.say("This is a long sentence. It keeps going for a while. And then it goes on some more.", voice, 0)
+    time.sleep(0.4)
+    stop = threading.Event(); stop.set()
+    t = time.perf_counter()
+    assert sp.wait(long_line, stop) is False and time.perf_counter() - t < 0.5  # Esc silences it at once
+    assert not sp.busy
+
+def test_voice_choices_map_labels_to_ids_and_pick_the_right_engine():
+    assert mouth.voice_label("natural:en_US-ryan-medium") == "Natural: Ryan (US, male)"
+    assert mouth.voice_id("Natural: Ryan (US, male)") == "natural:en_US-ryan-medium"
+    assert mouth.voice_id("Microsoft Zira Desktop") == "Microsoft Zira Desktop"  # Windows voices are their own label
+    v = mouth.Voices()
+    calls = []
+    v.natural.say = lambda *a: calls.append("natural") or "n"
+    v.windows.say = lambda *a: calls.append("windows") or "w"
+    v.natural.stop = lambda: calls.append("stop natural")
+    v.windows.stop = lambda: calls.append("stop windows")
+    assert v.say("hi", "natural:en_US-amy-medium", 0) == (v.natural, "n")
+    assert v.say("hi", "Microsoft David Desktop", 0) == (v.windows, "w")
+    assert calls == ["stop windows", "natural", "stop natural", "windows"]  # never two voices at once
+
+def test_freehand_shapes_are_cleaned_and_keep_direction():
+    shapes = replies.parse_draw([
+        {"shape": "arrow", "bbox_2d": [800, 600, 200, 100], "text": "look", "say": ""},  # right-to-left, upwards
+        {"shape": "circle", "bbox_2d": [500, 500, 400, 400], "text": "", "say": "This one."},
+        {"shape": "sparkle", "bbox_2d": [1, 1, 9, 9]}, {"shape": "box", "bbox_2d": [1, True, 3, 4]},
+        {"shape": "line", "bbox_2d": [5, 5, 5, 5]}])  # unknown shape, bad numbers, zero-length line: dropped
+    assert [s["shape"] for s in shapes] == ["arrow", "circle"]
+    assert shapes[0]["box"] == (800.0, 600.0, 200.0, 100.0)  # an arrow's direction is kept
+    assert shapes[1]["box"] == (400.0, 400.0, 500.0, 500.0)  # an area is put in order
+    assert len(replies.parse_draw([{"shape": "check", "bbox_2d": [1, 1, 9, 9], "text": "", "say": ""}] * 20)) == prompts.MAX_SHAPES
+
+def test_every_diagram_kind_lays_out_and_fits():
+    nodes = [{"id": f"n{i}", "label": f"Idea number {i}", "say": ""} for i in range(8)]
+    bars = [{"label": f"L{i}", "value": i + 1} for i in range(8)]
+    for kind in ("flow", "timeline", "mindmap", "bars", "pie", "line"):
+        spec = replies.parse_sketch({"kind": kind, "title": "t", "nodes": nodes, "edges": [], "bars": bars})
+        assert spec and spec["kind"] == kind, kind
+        W, H, pieces = sketches.sketch_layout(spec, 1280)
+        assert pieces and W <= 1280 * style.SS * 1.05, (kind, W)  # fits a small screen
+    assert replies.parse_sketch({"kind": "pie", "bars": [{"label": "a", "value": 0}, {"label": "b", "value": 0}]}) is None
+    assert len(replies.parse_sketch({"kind": "mindmap", "nodes": nodes})["nodes"]) == 6
+
+def test_freehand_drawing_is_narrated_shape_by_shape():
+    reply = replies.parse_reply(json.dumps({"say": "Here you go.", "draw": [
+        {"shape": "circle", "bbox_2d": [100, 100, 200, 200], "text": "price", "say": "That's the price."},
+        {"shape": "arrow", "bbox_2d": [400, 400, 210, 210], "text": "", "say": ""}]}))
+    spoken, real = [], conversation.say_once
+    conversation.say_once = lambda text: spoken.append(text)
+    try:
+        drain(); bus.cancel.clear()
+        conversation.present(reply, GEOM)
+    finally:
+        conversation.say_once = real
+    kinds = [k for k, _ in drain()]
+    assert kinds == ["answer", "drawing", "draw_part", "draw_part", "drawing_done", "done"], kinds
+    assert spoken == ["Here you go.", "That's the price.", ""]
+    W, H, pieces, origin = sketches.drawing_layout([{**s, "rect": replies.to_rect(s["box"], GEOM)} for s in reply["draw"]])
+    assert len(pieces) == 2 and origin[0] < -1920 + 200  # placed on the right monitor, around the shapes
+
+def test_the_model_is_told_where_the_mouse_is():
+    sent, real = [], (llm.chat, win32.cursor_pos)
+    llm.chat = lambda body, s=None, on_say=None: (sent.append(body), '{"say": "ok"}')[1]
+    win32.cursor_pos = lambda: (-960, 540)  # middle of the primary monitor in GEOM
+    try:
+        brain.ask("draw a circle here", [])
+    finally:
+        llm.chat, win32.cursor_pos = real
+    assert "x=500, y=500" in sent[0]["messages"][-1]["content"][-1]["text"]
+
+def test_chart_numbers_written_in_the_wrong_place_still_draw():
+    # what the 8B model actually sent for "draw a pie chart: 60% model, 25% speech, 15% screenshot"
+    k = {"kind": "pie", "title": "Time", "edges": [], "bars": [], "nodes": [
+        {"id": "m", "label": "Model Time", "say": "This is 60% of the time."},
+        {"id": "s", "label": "Speech", "say": "This 25% segment is speech."},
+        {"id": "x", "label": "Screenshot", "say": "This 15% portion is screenshots."}]}
+    assert [(b["label"], b["value"]) for b in replies.parse_sketch(k)["bars"]] == [("Model Time", 60), ("Speech", 25), ("Screenshot", 15)]
+    both = replies.parse_reply(json.dumps({"say": "x", "sketch": k, "draw": [
+        {"shape": "circle", "bbox_2d": [1, 1, 9, 9], "text": "Pie Chart", "say": ""}]}))
+    assert both["sketch"] and both["draw"] == []  # a diagram never comes with stray doodles
+
+def test_pictures_are_drawn_from_svg():
+    svg = '''Here: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><g transform="translate(10,0)">
+      <rect x="20" y="100" width="160" height="40"/><circle cx="100" cy="60" r="20"/>
+      <path d="M 40 100 L 100 20 l 60 80 Z M10 150 Q 100 190 190 150 C 150 170 50 170 10 150"/>
+      <text x="1" y="1">ignored</text></g></svg> Enjoy!'''
+    lines, (x, y, w, h) = sketches.svg_strokes(svg)
+    assert len(lines) == 4  # rect, circle, the closed triangle, the curved hull
+    tri = lines[2]
+    assert tuple(tri[0]) == (50, 100) and tuple(tri[-1]) == (50, 100) and tuple(tri[1]) == (110, 20)  # translated, closed
+    pts = np.concatenate(lines)
+    assert x < pts[:, 0].min() and pts[:, 0].max() < x + w and y < pts[:, 1].min()  # framed around the drawing
+    spec = replies.parse_sketch({"kind": "picture", "title": "a ship"})
+    W, H, pieces = sketches.sketch_layout({**spec, "picture": (lines, (x, y, w, h))}, 1280)
+    assert len(pieces) == 4 and W < 1280 * style.SS
+    assert replies.parse_sketch({"kind": "picture", "title": ""}) is None
+    for bad in ("I can't draw that.", "<svg><text>hi</text></svg>"):
+        try:
+            sketches.svg_strokes(bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+
+def test_picture_is_fetched_while_the_intro_is_spoken():
+    reply = replies.parse_reply(json.dumps({"say": "Sure, a ship.", "sketch": {"kind": "picture", "title": "a ship"}}))
+    spoken, real = [], (conversation.say_once, brain.draw_picture)
+    conversation.say_once = lambda text: spoken.append(text)
+    brain.draw_picture = lambda what: ([np.array([[0, 0], [10, 10]], float)], (0, 0, 10, 10))
+    try:
+        drain(); bus.cancel.clear()
+        conversation.present(reply, GEOM)
+        brain.draw_picture = lambda what: 1 / 0  # the model's drawing can't be read: say so, don't crash
+        conversation.present(reply, GEOM)
+    finally:
+        conversation.say_once, brain.draw_picture = real
+    msgs = drain()
+    assert spoken[0] == "Sure, a ship." and [k for k, _ in msgs].count("sketch") == 1
+    assert next(d for k, d in msgs if k == "sketch")["picture"][1] == (0, 0, 10, 10)
+    assert any(k == "notice_quiet" and "couldn't draw" in d for k, d in msgs)
+
 def test_privacy_note():
     assert "stay on this PC" in config.privacy_note("http://localhost:11434/v1")
     assert "unencrypted" in config.privacy_note("http://192.168.1.20:11434/v1")

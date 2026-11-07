@@ -1,5 +1,6 @@
 """Global keyboard handling: push-to-talk, dictation, Esc, and Enter/Esc approval of actions."""
 import logging
+import threading
 import time
 
 from pynput import keyboard
@@ -61,6 +62,8 @@ def on_press(key, injected=False, *_):  # pynput 1.8 passes an "injected" flag
             stroke.clear()
             ears.mic.start(mode)
             bus.ui.put(("state", LISTEN_STATE[mode]))
+            threading.Thread(target=ears.live_preview, args=(lambda text: bus.ui.put(("hearing", text)),),
+                             daemon=True, name="live-preview").start()
             if mode == "ask":
                 brain.prewarm()  # the model gets ready while they're still speaking
             return

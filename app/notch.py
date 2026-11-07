@@ -365,6 +365,7 @@ class Notch:
         row(8, "Ask (hold)", ttk.Combobox(f, textvariable=self.v["hotkey"], values=list(config.HOTKEYS), state="readonly"))
         row(9, "Dictate (hold)", ttk.Combobox(f, textvariable=self.v["dictate_hotkey"], values=list(config.HOTKEYS),
                                               state="readonly"))
+        self.v["voice"].set(mouth.voice_label(cfg["voice"]))  # the list shows labels; settings keep ids
         self.voices = ttk.Combobox(f, textvariable=self.v["voice"], state="readonly")
         row(10, "Voice", self.voices, ttk.Button(f, text="▶", width=3, command=self.preview_voice))
         row(11, "Speed", ttk.Scale(f, from_=config.RATE_RANGE[0], to=config.RATE_RANGE[1], variable=self.v["rate"]))
@@ -384,7 +385,7 @@ class Notch:
         self.note = ttk.Label(f, text="", foreground=theme.MUTED, wraplength=380)
         self.note.grid(row=17, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
-        threading.Thread(target=lambda: bus.ui.put(("voices", mouth.installed_voices())), daemon=True, name="voices").start()
+        threading.Thread(target=lambda: bus.ui.put(("voices", mouth.voice_choices())), daemon=True, name="voices").start()
         return f
 
     def _url_changed(self):
@@ -394,7 +395,8 @@ class Notch:
 
     def _draft(self):
         """The form's values, validated, without applying them."""
-        d = config.validate({k: self.v[k].get() for k in ("provider", "url", "model", "hotkey", "dictate_hotkey", "voice", "whisper")}
+        d = config.validate({k: self.v[k].get() for k in ("provider", "url", "model", "hotkey", "dictate_hotkey", "whisper")}
+                            | {"voice": mouth.voice_id(self.v["voice"].get())}
                      | {"rate": int(self.v["rate"].get()), "buddy": bool(self.v["buddy"].get()),
                         "confirm_actions": bool(self.v["confirm"].get()),
                         "web_search": bool(self.v["search"].get())})

@@ -75,7 +75,7 @@ def parse_reply(raw):
             text = json.loads(f'"{m.group(1)}"') if m else "That answer came back broken. Please ask again."
         return {"say": text[:400] or "I didn't get an answer. Try asking again.",
                 "details": text if len(text) > 400 else "", "steps": [], "act": parse_act(None),
-                "remember": [], "forget": [], "search": "", "sketch": None, "task": ""}
+                "remember": [], "forget": [], "search": "", "sketch": None, "task": "", "draw": []}
     steps = []
     raw_steps = r.get("steps") if isinstance(r.get("steps"), list) else []
     if not raw_steps and r.get("point_x") is not None:  # older single-point format
@@ -104,7 +104,11 @@ def parse_reply(raw):
             "remember": keep, "forget": drop,
             "search": r["search"].strip()[:200] if isinstance(r.get("search"), str) else "",
             "sketch": parse_sketch(r.get("sketch")),
+            "draw": parse_draw(r.get("draw")) if not parse_sketch(r.get("sketch")) else [],  # a diagram needs no doodles
             "task": r["task"].strip()[:500] if isinstance(r.get("task"), str) else ""}
+
+
+NUMBER = re.compile(r"(-?\d[\d,]*(?:\.\d+)?)")  # a number in text, e.g. "60%", "1,250", "9.5"
 
 
 def clean(value, limit):
@@ -114,10 +118,13 @@ def clean(value, limit):
 
 def parse_sketch(k):
     """A drawable sketch, or None. Flows need 2+ boxes with labels; charts need 2+ real numbers."""
-    if not isinstance(k, dict) or k.get("kind") not in ("flow", "bars"):
+    if not isinstance(k, dict) or k.get("kind") not in ("flow", "timeline", "mindmap", "bars", "pie", "line", "picture"):
         return None
-    title = clean(k.get("title"), 60) or ("How it works" if k["kind"] == "flow" else "Comparison")
-    if k["kind"] == "flow":
+    if k["kind"] == "picture":  # what to draw; the drawing itself is asked for separately
+        what = clean(k.get("title"), 60)
+        return {"kind": "picture", "title": what, "nodes": [], "edges": [], "bars": []} if what else None
+    title = clean(k.get("title"), 60) or ("How it works" if k["kind"] in ("flow", "timeline", "mindmap") else "Comparison")
+    if k["kind"] in ("flow", "timeline", "mindmap"):
         nodes, seen = [], set()
         for i, n in enumerate(k.get("nodes") or []):
             if not isinstance(n, dict) or not clean(n.get("label"), 30):
@@ -133,14 +140,42 @@ def parse_sketch(k):
         ids = {n["id"] for n in nodes}
         edges = [{"from": e["from"], "to": e["to"], "label": clean(e.get("label"), 24)}
                  for e in k.get("edges") or [] if isinstance(e, dict) and e.get("from") in ids and e.get("to") in ids]
-        return {"kind": "flow", "title": title, "nodes": nodes, "edges": edges[:10], "bars": []}
+        if k["kind"] != "flow":
+            edges, nodes = [], nodes[:6 if k["kind"] == "mindmap" else 8]  # a mind map is a centre plus five ideas
+        else:
+            nodes = nodes[:6]
+        return {"kind": k["kind"], "title": title, "nodes": nodes, "edges": edges[:10], "bars": []}
     bars = [{"label": clean(b.get("label"), 14), "value": max(0.0, float(b["value"]))}
             for b in k.get("bars") or []
             if isinstance(b, dict) and isinstance(b.get("value"), (int, float)) and not isinstance(b.get("value"), bool)
             and clean(b.get("label"), 14)][:prompts.MAX_BARS]
-    if len(bars) < 2:
+    if not bars:  # small models sometimes put a chart's numbers in the node text ("This is 60% of the time")
+        bars = [{"label": clean(n.get("label"), 14), "value": max(0.0, float(m.group(1).replace(",", "")))}
+                for n in k.get("nodes") or [] if isinstance(n, dict) and clean(n.get("label"), 14)
+                for m in [NUMBER.search(f"{n.get('label', '')} {n.get('say', '')}")] if m][:prompts.MAX_BARS]
+    if len(bars) < 2 or (k["kind"] == "pie" and not sum(b["value"] for b in bars)):
         return None
-    return {"kind": "bars", "title": title, "nodes": [], "edges": [], "bars": bars}
+    return {"kind": k["kind"], "title": title, "nodes": [], "edges": [], "bars": bars}
+
+
+def parse_draw(items):
+    """Freehand shapes, cleaned up. Areas are put in order; lines and arrows keep their direction."""
+    shapes = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or item.get("shape") not in prompts.SHAPES:
+            continue
+        v = item.get("bbox_2d")
+        if not (isinstance(v, list) and len(v) == 4 and all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in v)):
+            continue
+        pts = [min(max(float(n), 0.0), 1000.0) for n in v]
+        if item["shape"] in ("line", "arrow"):
+            box = tuple(pts) if (pts[0], pts[1]) != (pts[2], pts[3]) else None
+        else:
+            box = _box(pts)
+        if box:
+            shapes.append({"shape": item["shape"], "box": box, "text": clean(item.get("text"), 60),
+                           "say": clean(item.get("say"), 200)})
+    return shapes[:prompts.MAX_SHAPES]
 
 
 def parse_act(a, allowed=prompts.ACTIONS):
@@ -172,7 +207,7 @@ def answer_text(reply):
     """The whole answer as plain text, for the chat log and the conversation history."""
     lines = [reply["say"]] if reply["say"] else []
     sk = reply.get("sketch")
-    if sk and sk["kind"] == "flow":
+    if sk and sk["kind"] in ("flow", "timeline", "mindmap"):
         lines += [f"- {n['label']}: {n['say']}" if n["say"] else f"- {n['label']}" for n in sk["nodes"]]
     elif sk:
         lines += [f"- {b['label']}: {b['value']:g}" for b in sk["bars"]]
