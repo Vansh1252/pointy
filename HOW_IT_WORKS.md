@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 77 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 82 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -32,6 +32,7 @@ Each module has one job. The groups below follow the path a question takes.
 | `bus.py` | What the threads share: the `ui` queue, the `jobs` and `task_jobs` queues, the conversation `history`, and the `cancel` / `paused` events. |
 | `win32.py` | Every direct Windows API call: DPI awareness, the clipboard, process names, the cursor and fullscreen detection. `OWN_PIDS` says which windows are Pointy's own (Electron's process id arrives in `POINTY_UI_PID`). |
 | `memory.py` | Lasting facts about the user, stored in `memory.json` and added to every request. |
+| `history.py` | The chat log on disk (`history.jsonl`), shown in the panel after a restart. The model never sees it. |
 
 **Seeing, thinking and answering**
 
@@ -73,7 +74,8 @@ Each module has one job. The groups below follow the path a question takes.
 |---|---|
 | `main.js` | Starts the engine and passes messages both ways. Makes the two windows and the tray icon, feeds the overlay the mouse position, hides the notch over fullscreen apps, and keeps Pointy to one copy. |
 | `preload.js` | The only bridge from the pages: `pointy.on`, `pointy.send` (to the engine) and `pointy.ui` (to `main.js`). |
-| `notch.html/.css/.js` | The pill at the top centre and the panel it morphs into: Chat, Memory & reminders, Settings. |
+| `notch.html/.css/.js` | The pill at the top centre and the panel it morphs into: Chat (with saved history and search), Memory & reminders, Settings. |
+| `quick.html/.css/.js` | The quick-actions menu for selected text, a small window by the mouse. A choice goes to the engine as `{"cmd": "quick"}`; `conversation.quick` answers it with the selected text. |
 | `overlay.html/.css/.js` | A click-through layer over each monitor (one window per monitor, all drawing the same scene in desktop coordinates, each showing its own part): the buddy arrow (spring-follows the mouse, flies in arcs), its speech bubble (words fade in at speaking speed), marks drawn with a pen, the user's circle while asking, the diagram card and freehand drawings. |
 
 Two conventions keep the modules apart:
@@ -236,6 +238,9 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - **Voice starts at once:** one speech engine (a PowerShell process running Windows' speech system) stays running, and a fresh one is started in the background after any interruption. Time until the voice starts went from about 1 s to about 0.001 s.
 - **Streaming:** the spoken line is spoken as soon as it's written. With the 8B model, the voice could start at 14 s instead of 27 s.
 - **Warm-up and KV cache:** `brain.prewarm` sends a tiny request with the same instructions when you start talking. The server loads the model and caches the start of the prompt (its KV cache), so the real question only has to process the new parts. A cold model went from 17.2 s to 11.0 s.
+- **Only the fields it uses:** the answer format has about 15 fields, but only `say` and `steps` are required. Before, the model wrote every empty field (`"draw": [], "translate": [], ...`) on every answer: about 100-140 tokens, a few seconds on a local GPU, before the answer could end.
+- **Hanging up on cancel:** when a question is cancelled, Pointy closes the streaming connection, so the model server stops writing the old answer and the next question doesn't wait behind it.
+- **Where the time goes:** with Ollama, the log says how many prompt tokens the model read and how long that took, and how many tokens it wrote per second. Slow reading means the screenshot or prompt is the cost; slow writing means the GPU (or a long answer) is.
 - **Context size:** for Ollama, every request asks for a 16,384-token context and a 30-minute keep-alive. Pointy always asks for the same size, so the server only reloads the model once. For servers with a smaller context, `brain.ask` trims page or search text and retries once.
 - **Drawing on the GPU:** the overlay moves the buddy and bubble with CSS transforms, so Chromium's compositor does the work and Python draws nothing.
 
@@ -254,6 +259,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 | `%APPDATA%\Pointy\config.json` | Settings (written atomically: to a temp file, then renamed) |
 | `%APPDATA%\Pointy\memory.json` | Memories |
 | `%APPDATA%\Pointy\reminders.json` | Pending reminders |
+| `%APPDATA%\Pointy\history.jsonl` | The chat log, one message per line (the last 3,000) |
 | `%APPDATA%\Pointy\pointy.log` | The log: what was heard, answers, timings and errors. Check here first when something goes wrong. |
 | `Documents\Pointy\Tasks\` | Files written by background tasks |
 | Windows Credential Manager, "Pointy" | API keys, one per server URL |
@@ -267,7 +273,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 77 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 82 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,
@@ -275,7 +281,9 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - search parsing, context trimming, sketch layout, streaming, the background agent and its folder sandbox,
 - fullscreen detection, and every engine event turned into JSON for the windows,
 - Fast mode routing, snapping to real controls, and teach mode waiting for each step,
-- screen translations, and follow-up listening ignoring room noise.
+- screen translations, and follow-up listening ignoring room noise,
+- quick actions on selected text (none of them also reads the whole page), the saved chat log,
+- a cancelled question hanging up and staying quiet, stale links, the Ollama re-check, and every `bus.ui` event kind having a handler in `main.handle`.
 
 Run the tests after every change. `pyflakes app/` catches unused imports and names that don't exist.
 

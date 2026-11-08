@@ -32,11 +32,12 @@ MAX_ACTIONS = 12  # per task, so a confused model can't click around forever
 WATCH_EVERY, WATCH_FOR = 8.0, 2 * 3600  # watch mode: seconds between looks, and when to give up
 watching = bus.watching
 early = {"text": None, "handle": None}  # the spoken line, if speaking already started while streaming
+question = {"id": 0}  # which question is being answered: a cancelled one's late first line is dropped
 
 
-def say_early(text):
+def say_early(text, qid=None):
     """Called mid-stream: start speaking the answer's first line right away."""
-    if bus.cancel.is_set():
+    if bus.cancel.is_set() or (qid is not None and qid != question["id"]):
         return
     early["text"], early["handle"] = text, mouth.speak(text)
     bus.ui.put(("say_early", text))
@@ -120,14 +121,14 @@ def act_loop(task, reply, geom):
     else:
         ending = f"I stopped after {MAX_ACTIONS} actions. Tell me if you want me to keep going."
     summary = ending + (f" ({len(done)} action{'s' if len(done) != 1 else ''})" if done else "")
-    bus.history.append({"role": "assistant", "content": "Actions: " + "; ".join(done) + ". " + ending})
-    del bus.history[:-12]
+    bus.remember_turn({"role": "assistant", "content": "Actions: " + "; ".join(done) + ". " + ending})
     mouth.speak(ending)
     bus.ui.put(("act_end", (summary, done)))
 
 
-def run_cancellable(fn):
-    """Run fn on a helper thread; return None as soon as Esc cancels (the helper's late result is dropped)."""
+def run_cancellable(fn, stop=None):
+    """Run fn on a helper thread; return None as soon as Esc cancels (the helper's late result is dropped).
+    `stop` is set on cancel, so a streaming request can hang up and the model server stops writing."""
     box = {}
     def run():
         try:
@@ -140,19 +141,27 @@ def run_cancellable(fn):
         t.join(0.1)
         if bus.cancel.is_set():
             log.info("question cancelled")
+            if stop is not None:
+                stop.set()
             return None
     if "err" in box:
         raise box["err"]
     return box["ok"]
 
 
-def answer(text, region=None, extra=""):
+def answer(text, region=None, extra="", read_page=True):
+    """Answer a question about the screen. read_page=False when the text to work on is already given
+    (selected text), so words like "summarise" don't also copy the whole page."""
     bus.ui.put(("log", ("You", text)))
     bus.ui.put(("state", "thinking"))
     if region:
         log.info("asked about a circled area %s", tuple(round(v) for v in region))
     early["text"] = early["handle"] = None
-    result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra, on_say=say_early))
+    question["id"] += 1
+    qid, stop = question["id"], threading.Event()
+    on_say = lambda line: say_early(line, qid)  # noqa: E731
+    result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra, on_say=on_say, stop=stop,
+                                                  read_page=read_page), stop)
     if result is None:
         bus.ui.put(("state", bus.rest_state()))
         return
@@ -176,7 +185,7 @@ def answer(text, region=None, extra=""):
             note = found["note"] + "\n" + "(You already searched; set \"search\" to \"\" now.)"
             early["text"] = early["handle"] = None
             result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra + note, reuse_page=True,
-                                                       on_say=say_early))
+                                                       on_say=on_say, stop=stop), stop)
             if result is None:
                 bus.ui.put(("state", bus.rest_state()))
                 return
@@ -189,8 +198,7 @@ def answer(text, region=None, extra=""):
         if added or removed:
             log.info("memory: added %s, removed %s", added, removed)
             bus.ui.put(("memory", (added, removed)))
-    bus.history.extend([{"role": "user", "content": text}, {"role": "assistant", "content": replies.answer_text(reply)}])
-    del bus.history[:-12]  # ponytail: last 6 exchanges, text only; add summaries if you want long memory
+    bus.remember_turn({"role": "user", "content": text}, {"role": "assistant", "content": replies.answer_text(reply)})
     replies.only_what_was_asked(reply, text)
     if reply.get("watch"):
         watch(reply["watch"])
@@ -246,7 +254,7 @@ def present(reply, geom):
         if sk:
             bus.ui.put(("sketch", sk))
         say_once(reply["say"])
-    if sk and sk["kind"] in ("flow", "timeline", "mindmap"):
+    if sk and sk["kind"] in prompts.NODE_KINDS:
         for n in sk["nodes"]:
             if bus.cancel.is_set():
                 return
@@ -310,16 +318,42 @@ def is_follow_up(text):
     return len(t.split()) >= 2 and t not in NOISE
 
 
+selection = {"text": "", "at": 0.0}  # what was selected when the quick-actions key was pressed
+SELECTION_KEEP = 600  # seconds the quick menu can still act on it
+# Quick actions on selected text: what each one asks. Written so the question's own words pick the right
+# answer fields (the clipboard ones mention the clipboard), with no page words, so the page isn't read too.
+QUICK = {
+    "explain": "What does the selected text mean?",
+    "summarise": "Summarise the selected text: the gist out loud, the key points written down.",
+    "translate": "Translate the selected text into English (if it's already English, explain it simply instead).",
+    "rewrite": "Rewrite the selected text so it reads clearly and naturally, same meaning and language, "
+               "and put the new version on my clipboard.",
+    "reply": "Write a short, friendly reply to the selected message, ready to send, and put it on my clipboard.",
+}
+
+
 def explain_selection():
-    """The explain key: copy what's selected and explain it, no talking needed."""
+    """The quick-actions key: copy what's selected and offer what to do with it (the menu sends a "quick" job)."""
     bus.ui.put(("state", "thinking"))
     text = pagetext.read_selection()
+    bus.ui.put(("state", bus.rest_state()))
     if not text:
-        bus.ui.put(("state", bus.rest_state()))
         bus.ui.put(("notice", "Select some text first, then press Ctrl + Shift + Space."))
         return
-    # The question stays plain (no page words), so Pointy doesn't also select-all and read the whole page.
-    answer("What does the selected text mean?", extra=prompts.SELECTION_NOTE.format(text=text[:8000]))
+    selection.update(text=text, at=time.monotonic())
+    bus.ui.put(("quick_menu", {"preview": " ".join(text.split())[:180], "words": len(text.split())}))
+
+
+def quick(action, question=""):
+    """Do a quick action on the text selected a moment ago: one of QUICK, or the user's own question about it."""
+    text = selection["text"] if time.monotonic() - selection["at"] < SELECTION_KEEP else ""
+    if not text:
+        bus.ui.put(("notice", "Select the text again, then press Ctrl + Shift + Space."))
+        return
+    if action == "explain":
+        answer(QUICK["explain"], extra=prompts.SELECTION_NOTE.format(text=text[:8000]), read_page=False)
+    elif action in QUICK or question.strip():
+        answer(QUICK.get(action) or question.strip(), extra=prompts.QUICK_NOTE.format(text=text[:8000]), read_page=False)
 
 
 def worker():
@@ -327,8 +361,7 @@ def worker():
         kind, data = bus.jobs.get()
         try:
             if kind == "note":  # something to keep in the conversation (e.g. a finished background task)
-                bus.history.append({"role": "assistant", "content": data})
-                del bus.history[:-12]
+                bus.remember_turn({"role": "assistant", "content": data})
                 continue
             if kind == "clear":
                 bus.history.clear()
@@ -336,6 +369,9 @@ def worker():
             bus.cancel.clear()
             if kind == "explain":
                 explain_selection()
+                continue
+            if kind == "quick":
+                quick(*data)
                 continue
             text, region, quiet = data, None, False
             if kind in ("voice", "dictate"):

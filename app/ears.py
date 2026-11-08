@@ -202,7 +202,9 @@ class Mic:
         else:
             self.level = 0.0
 
-    def ensure(self):
+    def ensure(self, can_rescan=True):
+        """Keep a working input stream. With no mic (or a lost one), look for devices again, so one plugged in
+        later is found. Rescanning restarts all audio, so the caller says when nothing is playing."""
         if self.ok:
             return
         if self.stream is not None:
@@ -211,6 +213,7 @@ class Mic:
             except Exception:
                 pass
             self.stream = None
+        if can_rescan:
             sd._terminate()  # rescan devices so a newly plugged mic is found
             sd._initialize()
         try:

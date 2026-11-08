@@ -151,6 +151,59 @@ function rich(text) {  // paragraphs, bullet and numbered lists, **bold**, `code
   return out.map((x) => (typeof x === 'string' ? x : `<${x.tag}>${x.items.map((i) => `<li>${i}</li>`).join('')}</${x.tag}>`)).join('');
 }
 
+// ---------- history: day separators, and search ----------
+let lastDay = null;
+function dayLabel(day) {
+  const d = new Date(day + 'T12:00'), today = new Date();
+  const diff = Math.round((new Date(today.toDateString()) - new Date(d.toDateString())) / 864e5);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short',
+    ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+}
+function separate(day) {
+  if (!day || day === lastDay) return;
+  lastDay = day;
+  const el = document.createElement('div');
+  el.className = 'day';
+  el.textContent = dayLabel(day);
+  log.appendChild(el);
+}
+
+const searchEl = $('#search input');
+function search() {  // show only the messages that contain every word typed, with the words marked
+  const words = searchEl.value.toLowerCase().split(/\s+/).filter(Boolean);
+  log.classList.toggle('searching', words.length > 0);
+  let found = 0;
+  for (const el of log.querySelectorAll('.msg, .note')) {
+    unmark(el);
+    const hit = words.every((w) => el.textContent.toLowerCase().includes(w));
+    el.classList.toggle('miss', words.length > 0 && !hit);
+    if (words.length && hit) { found++; mark(el, words); }
+  }
+  $('#found').textContent = words.length ? (found ? `${found} found` : 'No matches') : '';
+  if (!words.length) log.scrollTop = log.scrollHeight;
+}
+function mark(el, words) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  const re = new RegExp('(' + words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  for (const n of nodes) {
+    if (!n.textContent.match(re)) continue;  // match(), not test(): a /g regex's test() remembers where it stopped
+    const span = document.createElement('span');
+    span.className = 'hl';
+    span.innerHTML = esc(n.textContent).replace(re, '<mark>$1</mark>');
+    n.replaceWith(span);
+  }
+}
+function unmark(el) {
+  el.querySelectorAll('span.hl').forEach((s) => s.replaceWith(document.createTextNode(s.textContent)));
+  el.normalize();
+}
+searchEl.addEventListener('input', search);
+searchEl.addEventListener('keydown', (e) => { if (e.key === 'Escape' && searchEl.value) { e.stopPropagation(); searchEl.value = ''; search(); } });
+
 function append(el) {
   const welcome = $('#welcome');
   if (welcome) welcome.remove();
@@ -159,7 +212,8 @@ function append(el) {
   if (stick) log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
 }
 
-function addChat(d) {
+function addChat(d, old = false) {
+  separate(d.day);
   const el = document.createElement('div');
   if (d.role === 'you') {
     el.className = 'msg you';
@@ -172,14 +226,16 @@ function addChat(d) {
     el.className = 'note';
     el.innerHTML = inline(d.text);
   }
+  if (old) el.classList.add('old');  // from an earlier run: no entrance animation
   append(el);
+  if (searchEl.value) search();
 }
 
 function addLink(d) {
   const el = document.createElement('div');
   el.className = 'note action';
   const b = document.createElement('button');
-  b.type = 'button'; b.className = 'link'; b.textContent = d.text;
+  b.type = 'button'; b.className = 'link'; b.textContent = d.text; b.dataset.link = d.id;
   b.addEventListener('click', () => P.send({ cmd: 'link', id: d.id }));
   el.appendChild(b);
   append(el);
@@ -221,6 +277,9 @@ $('#composer').addEventListener('submit', (e) => {
 $('#clear').addEventListener('click', () => {
   P.send({ cmd: 'clear' });
   log.innerHTML = welcomeHTML;
+  lastDay = null;
+  searchEl.value = '';
+  search();
   fillWelcome();
 });
 sizeAsk();
@@ -328,6 +387,8 @@ P.on((m) => {
       F('rate').max = d.rate_range[1];
       fillForm(d.settings);
       fillWelcome();
+      (d.history || []).forEach((h) => addChat(h, true));  // earlier conversations, kept on this PC
+      log.scrollTop = log.scrollHeight;
       updateHint();
       break;
     case 'settings': fillForm(d); updateHint(); break;
@@ -347,6 +408,9 @@ P.on((m) => {
     case 'state': setState(d); break;
     case 'chat': addChat(d); break;
     case 'link': addLink(d); break;
+    case 'links_expired':
+      d.forEach((id) => { const b = $(`button[data-link="${id}"]`); if (b) { b.disabled = true; b.classList.add('expired'); } });
+      break;
     case 'memory': showMemory(d); break;
     case 'glance': S.glance = d; updateHint(); break;
     case 'hint': S.taskHint = d; updateHint(); break;

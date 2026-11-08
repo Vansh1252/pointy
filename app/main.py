@@ -1,6 +1,7 @@
 """Pointy's engine: voice, hotkeys, the model and everything it does. The windows live in the Electron app
 (ui/), which starts this process and talks to it over stdin/stdout, one JSON message per line:
 events go out ({"t": kind, "d": data}), commands come in ({"cmd": name, ...})."""
+import itertools
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ from . import config
 from . import conversation
 from . import ears
 from . import hands
+from . import history
 from . import hotkeys
 from . import llm
 from . import marks
@@ -36,7 +38,7 @@ from .config import cfg
 log = logging.getLogger("pointy")
 EXPLAIN_KEY = "Ctrl + Shift + Space"
 _out, _out_lock = None, threading.Lock()
-links = {}           # chat link id -> what clicking it does
+links = {}           # chat link id -> (what clicking it does, group)
 last_said = [""]     # the bubble's text, so an answer that repeats its early line doesn't pop up twice
 
 
@@ -120,13 +122,27 @@ def mark_and_say(text, label, mark, rect):
 
 
 def chat(role, text):
-    send("chat", {"role": role, "text": text, "time": time.strftime("%H:%M")})
+    entry = {"role": role, "text": text, "time": time.strftime("%H:%M"), "day": time.strftime("%Y-%m-%d")}
+    history.add(entry)
+    send("chat", entry)
 
 
-def link(text, action):
-    key = str(len(links) + 1)
-    links[key] = action
+def link(text, action, group=""):
+    key = str(next(_link_ids))
+    links[key] = (action, group)
     send("link", {"id": key, "text": text})
+
+
+_link_ids = itertools.count(1)
+
+
+def expire_links(group):
+    """Links that no longer make sense (Stop task, once the task has ended) stop working and grey out."""
+    gone = [k for k, (_, g) in links.items() if g == group]
+    for k in gone:
+        del links[k]
+    if gone:
+        send("links_expired", gone)
 
 
 def memory_lists():
@@ -178,12 +194,13 @@ def handle(kind, data):
     elif kind == "task_start":
         job, folder = data
         chat("dim", f"Background task started: {job}")
-        link("Stop task", lambda: (bus.task_stop.set(), chat("dim", "Stopping the task...")))
+        link("Stop task", lambda: (bus.task_stop.set(), chat("dim", "Stopping the task...")), group="task")
         send("hint", "Working on a task…")
     elif kind == "task_progress":
         chat("dim", f"Task: {data}")
     elif kind == "task_done":
         job, folder, result = data
+        expire_links("task")
         chat("pointy", f"{'Task done' if result['ok'] else 'Task ended'}: {result['summary']}")
         if result["files"]:
             chat("dim", "Files: " + ", ".join(result["files"]))
@@ -204,6 +221,8 @@ def handle(kind, data):
             say(data["say"], sticky=bool(data["steps"]))
         elif already and not data["steps"] and not data.get("sketch"):
             send("finish", None)  # the early bubble now ends like a normal one
+    elif kind == "quick_menu":  # selected text: show the menu of what to do with it
+        send("quick_menu", data)
     elif kind == "translate":
         send("labels", [{"x": dip(r[0]), "y": dip(r[1]), "w": dip(r[2] - r[0]), "h": dip(r[3] - r[1]), "text": text}
                         for r, text in data])
@@ -270,8 +289,6 @@ def handle(kind, data):
         bus.cancel.set()  # stops a question that's still thinking, or an answer being presented
         send("escape", None)
         mouth.stop_speaking()
-    elif kind in ("note", "voices", "open"):
-        send(kind, data)
     else:
         log.warning("unknown UI event %r", kind)
 
@@ -309,7 +326,10 @@ def in_background(label, fn):
 def save_settings(form):
     d, key, fast_key = draft(form)
     try:
+        keys = {}  # url -> key; one server used for both keeps whichever key was typed
         for url, k in ((d["url"], key), (d["fast_url"], fast_key)):
+            keys[url] = k or keys.get(url, "")
+        for url, k in keys.items():
             if k:
                 keyring.set_password(config.APP, url, k)
             elif config.api_key(url):
@@ -344,8 +364,11 @@ def command(msg):
         text = str(msg.get("text", "")).strip()
         if text:
             bus.jobs.put(("text", text))
-    elif c == "clear":
+    elif c == "clear":  # a fresh conversation, and the saved chat log is wiped
         bus.jobs.put(("clear", None))
+        history.clear()
+    elif c == "quick":  # a choice from the quick-actions menu on selected text
+        bus.jobs.put(("quick", (str(msg.get("action", "")), str(msg.get("text", "")))))
     elif c == "save":
         save_settings(msg["form"])
     elif c == "url_info":
@@ -381,7 +404,7 @@ def command(msg):
     elif c == "memory":
         memory_lists()
     elif c == "link":
-        action = links.get(str(msg.get("id")))
+        action, _ = links.get(str(msg.get("id")), (None, ""))
         if action:
             action()
     elif c == "pause":
@@ -403,7 +426,7 @@ def hello():
     send("hello", {
         "settings": settings_form(), "hotkeys": list(config.HOTKEYS), "providers": config.PROVIDERS,
         "whisper": config.WHISPER_SIZES, "rate_range": config.RATE_RANGE, "explain_key": EXPLAIN_KEY,
-        "paused": bus.paused.is_set()})
+        "paused": bus.paused.is_set(), "history": history.recent()})
     memory_lists()
     threading.Thread(target=lambda: send("voices", mouth.voice_choices()), daemon=True, name="voices").start()
 
@@ -456,7 +479,7 @@ def run():
                 send("glance", g)
         if now - last["mic"] > 3:
             last["mic"] = now
-            ears.mic.ensure()
+            ears.mic.ensure(can_rescan=not mouth.speaker.busy)  # a rescan would cut off speech
 
 
 def main():

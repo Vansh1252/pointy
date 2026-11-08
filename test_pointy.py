@@ -14,6 +14,8 @@ screen.screenshot = lambda: ("ZmFrZQ==", GEOM)  # never touch the real screen
 mouth.speak = lambda *a, **k: None
 mouth.speak_wait = lambda text: None
 uia.controls_at = lambda x, y: []  # never read the real screen's controls
+from app import history
+history.FILE = Path(tempfile.mkdtemp()) / "history.jsonl"  # never touch the real chat log
 config.cfg["fast"] = False
 ANSWER = ('Sure! ```json\n{"say": "Here is how to save.", "steps": [{"say": "Click Save.", "mark": "circle", '
           '"label": "Save", "bbox_2d": [450, 950, 550, 1000]}]}\n```')
@@ -344,7 +346,7 @@ def test_circled_area_is_sent_outlined_and_zoomed():
     assert crop.width > 100 * 1.5  # a small area is enlarged so its text is readable
     sent = []
     real = screen.grab_screen, llm.chat
-    llm.chat = lambda body, s=None, on_say=None: (sent.append(body), '{"say": "That is a button.", "steps": []}')[1]
+    llm.chat = lambda body, s=None, on_say=None, **kw: (sent.append(body), '{"say": "That is a button.", "steps": []}')[1]
     big = Image.new("RGB", (3840, 2160), "white")
     try:
         screen.grab_screen = lambda: (img, GEOM)  # 1080p: outlined screenshot only
@@ -417,7 +419,7 @@ def test_page_text_keeps_content_not_menus():
 
 def test_answer_searches_then_answers_from_results():
     calls = []
-    def fake_ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
+    def fake_ask(text, past, region=None, extra="", reuse_page=False, on_say=None, **kw):
         calls.append(extra)
         if not extra:  # first pass: the model asks for a search
             return {"say": "Let me look that up.", "details": "", "steps": [], "act": replies.parse_act(None),
@@ -446,7 +448,7 @@ def test_answer_searches_then_answers_from_results():
 
 def test_small_context_window_trims_page_text_and_retries():
     sizes = []
-    def small_server(body, s=None, on_say=None):
+    def small_server(body, s=None, on_say=None, **kw):
         text = body["messages"][-1]["content"][-1]["text"]
         sizes.append(len(text))
         if len(text) > 3000:  # pretend: 4000 tokens of text, but the window is 4096
@@ -588,8 +590,7 @@ def test_every_engine_event_reaches_the_ui_as_json():
               ("answer", reply), ("step", (0, 2, reply["steps"][0], rect)), ("done", None),
               ("act_preview", (act, rect, True)), ("memory", (["likes tea"], [])), ("act_clear", None),
               ("act_end", ("All done.", ["Click Save"])), ("reminder", "Reminder: stretch"), ("notice", "No mic."),
-              ("log", ("You", "hello")), ("escape", None), ("note", "Saved."), ("voices", ["v"]),
-              ("open", None), ("translate", [((10, 10, 200, 40), "Hello")]), ("teach_step", (1, {"say": "Click Save.", "mark": "circle", "rect": rect})),
+              ("log", ("You", "hello")), ("escape", None), ("translate", [((10, 10, 200, 40), "Hello")]), ("teach_step", (1, {"say": "Click Save.", "mark": "circle", "rect": rect})),
               ("teach_end", ("Done!", ["Click Save"])), ("teach_end", (None, []))]
     try:
         for kind, data in events:
@@ -599,7 +600,7 @@ def test_every_engine_event_reaches_the_ui_as_json():
         bus.cancel.clear()
     kinds = {m["t"] for m in sent}
     assert {"labels"} <= {m["t"] for m in sent}
-    assert {"say", "chat", "sketch", "reveal", "linger", "drawing", "link", "hint", "unread", "memory", "escape", "open"} <= kinds
+    assert {"say", "chat", "sketch", "reveal", "linger", "drawing", "link", "hint", "unread", "memory", "escape"} <= kinds
     step = next(m["d"] for m in sent if m["t"] == "say" and m["d"]["label"] == "1. A")
     assert step["ink"] and step["target"] == step["ink"][0][0]  # flies to where the pen starts, then draws
     assert not any(m["t"] == "say" and m["d"]["text"] == "Here." and m["d"]["sticky"] is False for m in sent)  # said early: not twice
@@ -645,7 +646,7 @@ def test_background_task_can_be_stopped():
 
 def test_answer_hands_bigger_jobs_to_the_background():
     real = brain.ask
-    brain.ask = lambda text, past, region=None, extra="", reuse_page=False, on_say=None: (
+    brain.ask = lambda text, past, region=None, extra="", reuse_page=False, on_say=None, **kw: (
         {"say": "On it, I'll let you know.", "details": "", "steps": [], "act": replies.parse_act(None), "remember": [],
          "forget": [], "search": "", "sketch": None, "task": "Research local vision models and write report.md"}, GEOM)
     real_jobs, bus.task_jobs = bus.task_jobs, queue.Queue()  # the real task thread never sees this job
@@ -797,7 +798,7 @@ def test_freehand_drawing_is_narrated_shape_by_shape():
 
 def test_the_model_is_told_where_the_mouse_is():
     sent, real = [], (llm.chat, win32.cursor_pos)
-    llm.chat = lambda body, s=None, on_say=None: (sent.append(body), '{"say": "ok"}')[1]
+    llm.chat = lambda body, s=None, on_say=None, **kw: (sent.append(body), '{"say": "ok"}')[1]
     win32.cursor_pos = lambda: (-960, 540)  # middle of the primary monitor in GEOM
     try:
         brain.ask("draw a circle here", [])
@@ -1036,20 +1037,33 @@ def test_clipboard_text_only_when_asked():
         win32.set_clipboard_text = real[0]
     assert sent == ["Hello there."] and any("clipboard" in str(d) for _, d in drain())
 
-def test_explain_key_copies_the_selection_and_asks_about_it():
+def test_quick_actions_key_offers_a_menu_then_acts_on_the_selection():
     asked, real = [], (pagetext.read_selection, conversation.answer)
-    conversation.answer = lambda text, region=None, extra="": asked.append((text, extra))
+    conversation.answer = lambda text, region=None, extra="", read_page=True: asked.append((text, extra, read_page))
     try:
         pagetext.read_selection = lambda: "x = [i * i for i in range(10)]"
-        conversation.explain_selection()
-        pagetext.read_selection = lambda: None  # nothing selected: say how to use it
         drain()
         conversation.explain_selection()
+        menu = [d for k, d in drain() if k == "quick_menu"]
+        assert menu == [{"preview": "x = [i * i for i in range(10)]", "words": 9}] and not asked  # waits for a choice
+        for action in conversation.QUICK:
+            conversation.quick(action)
+        conversation.quick("ask", "is this efficient?")
+        conversation.quick("ask", "  ")  # an empty question does nothing
+        pagetext.read_selection = lambda: None  # nothing selected: say how to use it
+        conversation.explain_selection()
+        assert any(k == "notice" and "Select some text first" in d for k, d in drain())
+        conversation.selection["at"] -= conversation.SELECTION_KEEP + 1  # too long ago: select it again
+        conversation.quick("explain")
+        assert any(k == "notice" and "Select the text again" in d for k, d in drain())
     finally:
         pagetext.read_selection, conversation.answer = real
-    assert len(asked) == 1 and "x = [i * i for i in range(10)]" in asked[0][1]
-    assert not pagetext.wants_page(asked[0][0])  # it must not also select-all the page
-    assert any(k == "notice" and "Select some text first" in d for k, d in drain())
+    assert len(asked) == len(conversation.QUICK) + 1
+    assert all("x = [i * i for i in range(10)]" in extra for _, extra, _ in asked)
+    assert not any(read for _, _, read in asked)  # "summarise" etc. must not also select-all and copy the page
+    assert asked[-1][0] == "is this efficient?"
+    clip = {q for q, _, _ in asked if replies.CLIP_WORDS.search(q)}  # rewrite and reply land on the clipboard
+    assert clip == {conversation.QUICK["rewrite"], conversation.QUICK["reply"]}
 
 def test_ctrl_shift_space_explains_once_the_keys_are_up():
     class Data:
@@ -1219,6 +1233,107 @@ def test_follow_up_listening_ignores_the_room():
         assert heard is not None and len(heard) == 9 and not mic.recent
     finally:
         mic.recent.clear(); mic.recent.extend(real)
+
+def test_every_kind_of_ui_event_has_a_handler():
+    """A misspelled or forgotten event kind would only show up as a warning while Pointy runs."""
+    import inspect, re as _re
+    from app import main
+    handled = set(_re.findall(r'"([a-z_]+)"', inspect.getsource(main.handle)))
+    put = set()
+    for path in Path("app").glob("*.py"):
+        put |= set(_re.findall(r'bus\.ui\.put\(\("([a-z_]+)"', path.read_text(encoding="utf-8")))
+    put -= {"quit"}  # main.run stops on it before handle()
+    assert put and not put - handled, put - handled
+
+
+def test_a_cancelled_question_hangs_up_and_stays_quiet():
+    class Slow(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200); self.end_headers()
+            try:
+                for i in range(40):  # a long answer, written slowly
+                    piece = json.dumps({"choices": [{"delta": {"content": '{"say": "Old answer."' if i == 0 else " "}}]})
+                    self.wfile.write(f"data: {piece}\n\n".encode()); self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass  # Pointy hung up
+        def log_message(self, *a): pass
+    srv = HTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    stop = threading.Event()
+    threading.Timer(0.35, stop.set).start()
+    t = time.perf_counter()
+    llm.chat({"model": "m", "messages": []}, {"url": f"http://127.0.0.1:{srv.server_port}/v1"}, on_say=lambda s: None, stop=stop)
+    assert time.perf_counter() - t < 1.5  # stopped reading at once, not after the whole 4 s answer
+    srv.shutdown()
+    # the old question's first line arriving late is never spoken
+    drain(); bus.cancel.clear()
+    conversation.question["id"] = 5
+    conversation.say_early("Old answer.", qid=4)
+    assert drain() == []
+    conversation.say_early("New answer.", qid=5)
+    assert drain() == [("say_early", "New answer.")]
+
+
+def test_links_stop_working_once_their_task_ends():
+    from app import main
+    sent, real = [], main.send
+    main.send = lambda kind, data=None: sent.append((kind, data))
+    try:
+        main.handle("task_start", ("job", ""))
+        key = next(d["id"] for k, d in sent if k == "link")
+        main.handle("task_done", ("job", "", {"ok": True, "summary": "Done.", "files": []}))
+        assert ("links_expired", [key]) in sent and key not in main.links
+        bus.task_stop.clear()
+        main.command({"cmd": "link", "id": key})  # a stale click does nothing
+        assert not bus.task_stop.is_set()
+    finally:
+        main.send = real
+
+
+def test_ollama_check_tries_again_later():
+    real = llm.urllib.request.urlopen
+    calls = []
+    def down(*a, **k):
+        calls.append(1)
+        raise OSError("not up yet")
+    llm.urllib.request.urlopen = down
+    try:
+        llm._is_ollama.pop("http://x:1/v1", None)
+        assert not llm.is_ollama({"url": "http://x:1/v1"}) and not llm.is_ollama({"url": "http://x:1/v1"})
+        assert len(calls) == 1  # not asked again straight away...
+        llm._is_ollama["http://x:1/v1"] -= 61  # ...but a minute later it is
+        llm.is_ollama({"url": "http://x:1/v1"})
+        assert len(calls) == 2
+    finally:
+        llm.urllib.request.urlopen = real
+
+def test_chat_history_is_kept_and_cleared():
+    from app import main
+    history.clear()
+    sent, real = [], main.send
+    main.send = lambda kind, data=None: sent.append((kind, data))
+    try:
+        main.chat("you", "how do I export?")
+        main.chat("pointy", "Click **File**, then Export.")
+        assert [h["text"] for h in history.recent()] == ["how do I export?", "Click **File**, then Export."]
+        assert history.recent()[0]["day"] == time.strftime("%Y-%m-%d")
+        with open(history.FILE, "a", encoding="utf-8") as f:
+            f.write('{"role": "you", "te')  # a line cut short by a crash is skipped, not fatal
+        assert len(history.recent()) == 2
+        main.chat("you", "third")  # starts on its own line, after the broken one
+        old = history.KEEP
+        history.KEEP = 2
+        try:
+            assert [h["text"] for h in history.recent()] == ["third"]  # the broken line is skipped...
+            assert len(history.FILE.read_text(encoding="utf-8").splitlines()) == 2  # ...and the file trimmed
+        finally:
+            history.KEEP = old
+        main.command({"cmd": "clear"})
+        assert history.recent() == []
+    finally:
+        main.send = real
 
 if __name__ == "__main__":
     conversation.start_worker()

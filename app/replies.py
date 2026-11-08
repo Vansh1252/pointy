@@ -144,13 +144,13 @@ def clean(value, limit):
 
 def parse_sketch(k):
     """A drawable sketch, or None. Flows need 2+ boxes with labels; charts need 2+ real numbers."""
-    if not isinstance(k, dict) or k.get("kind") not in ("flow", "timeline", "mindmap", "bars", "pie", "line", "picture"):
+    if not isinstance(k, dict) or k.get("kind") not in prompts.SKETCH_KINDS:
         return None
     if k["kind"] == "picture":  # what to draw; the drawing itself is asked for separately
         what = clean(k.get("title"), 60)
         return {"kind": "picture", "title": what, "nodes": [], "edges": [], "bars": []} if what else None
-    title = clean(k.get("title"), 60) or ("How it works" if k["kind"] in ("flow", "timeline", "mindmap") else "Comparison")
-    if k["kind"] in ("flow", "timeline", "mindmap"):
+    title = clean(k.get("title"), 60) or ("How it works" if k["kind"] in prompts.NODE_KINDS else "Comparison")
+    if k["kind"] in prompts.NODE_KINDS:
         nodes, seen = [], set()
         for i, n in enumerate(k.get("nodes") or []):
             if not isinstance(n, dict) or not clean(n.get("label"), 30):
@@ -268,7 +268,7 @@ def answer_text(reply):
     """The whole answer as plain text, for the chat log and the conversation history."""
     lines = [reply["say"]] if reply["say"] else []
     sk = reply.get("sketch")
-    if sk and sk["kind"] in ("flow", "timeline", "mindmap"):
+    if sk and sk["kind"] in prompts.NODE_KINDS:
         lines += [f"- {n['label']}: {n['say']}" if n["say"] else f"- {n['label']}" for n in sk["nodes"]]
     elif sk:
         lines += [f"- {b['label']}: {b['value']:g}" for b in sk["bars"]]

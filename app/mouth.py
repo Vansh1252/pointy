@@ -182,8 +182,12 @@ class Speaker:
                 ln = ln.strip()
                 if ln.startswith("start "):
                     self.started[ln[6:]] = time.perf_counter()
-                else:
-                    lines.put(ln)
+                    continue
+                if ln.startswith("done ") and ln != "done warmup":
+                    with self.lock:  # finished, whether or not anyone waited for it
+                        if self.proc is proc:
+                            self.busy = max(0, self.busy - 1)
+                lines.put(ln)
         threading.Thread(target=read, daemon=True, name="speech-reader").start()
         self.lines, self.busy = lines, 0
         # A fresh engine loads the voice on its first sentence: do that now, silently, not on the user's answer.
@@ -221,9 +225,6 @@ class Speaker:
         while True:
             try:
                 if lines.get(timeout=0.05) == "done " + line_id:
-                    with self.lock:
-                        if self.proc is proc:
-                            self.busy = max(0, self.busy - 1)
                     return True
             except queue.Empty:
                 if stop_event.is_set():

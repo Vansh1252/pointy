@@ -1,0 +1,55 @@
+/* The quick-actions menu: the same warm graphite and marigold as the notch. */
+:root {
+  --bg: #1f1d1a;
+  --raised: #2a2824;
+  --field: #161512;
+  --line: rgba(246, 243, 234, .08);
+  --text: #f6f3ea;
+  --muted: #a39d90;
+  --faint: #716b61;
+  --marigold: #f5b700;
+  --spring: cubic-bezier(.34, 1.4, .55, 1);
+  --ui: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 13.5px/1.4 var(--ui); color: var(--text); }
+button, input { font: inherit; color: inherit; }
+
+#menu {
+  position: absolute; top: 6px; left: 6px; width: calc(100% - 20px); padding: 10px 8px 8px; border-radius: 16px;
+  background: var(--bg);
+  box-shadow: inset 0 1px 0 rgba(255, 250, 235, .07), 0 0 0 1px rgba(0, 0, 0, .4), 0 12px 32px rgba(0, 0, 0, .45);
+  transform-origin: 0 0; opacity: 0; transform: scale(.95) translateY(-4px);
+}
+#menu.on { opacity: 1; transform: none; transition: opacity .16s ease-out, transform .38s var(--spring); }
+#preview {
+  margin: 0 8px 8px; color: var(--muted); font-size: 12px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+#preview b { color: var(--faint); font-weight: 400; }
+#items button {
+  display: flex; align-items: center; gap: 11px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px;
+  background: none; text-align: left; cursor: pointer; transition: background .12s;
+}
+#items button.hot { background: var(--raised); }
+#items button.hot kbd { color: var(--bg); background: var(--marigold); box-shadow: none; }
+#items em { margin-left: auto; font-style: normal; font-size: 11.5px; color: var(--faint); }
+kbd {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; flex: none;
+  font: 600 11px var(--ui); color: var(--muted); background: var(--field); box-shadow: 0 0 0 1px var(--line);
+  transition: background .12s, color .12s;
+}
+#menu.on #items button { animation: in .3s ease-out both; }
+#items button:nth-child(2) { animation-delay: .03s !important; }
+#items button:nth-child(3) { animation-delay: .06s !important; }
+#items button:nth-child(4) { animation-delay: .09s !important; }
+#items button:nth-child(5) { animation-delay: .12s !important; }
+@keyframes in { from { opacity: 0; transform: translateX(-4px); } }
+#ask { margin: 8px 2px 0; }
+#question {
+  width: 100%; height: 34px; padding: 0 12px; border: 0; border-radius: 10px; outline: 0;
+  background: var(--field); box-shadow: 0 0 0 1px var(--line); transition: box-shadow .15s;
+}
+#question:focus { box-shadow: 0 0 0 1.5px var(--marigold); }
+#question::placeholder { color: var(--faint); }
+@media (prefers-reduced-motion: reduce) { *, *::before { transition-duration: 0s !important; animation-duration: 0s !important; } }

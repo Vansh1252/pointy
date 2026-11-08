@@ -48,6 +48,7 @@ function broadcast(m) {
 
 function route(m) {
   if (m.t === 'open') return expand();
+  if (m.t === 'quick_menu') return showQuick(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
   if (m.t === 'fullscreen') {  // stay out of the way of games and videos
     fullscreen = m.d;
@@ -114,6 +115,36 @@ function makeNotch() {
   notch.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 }
 
+// The quick-actions menu: a small window by the mouse when text is selected and Ctrl + Shift + Space pressed.
+const QUICK = { w: 320, h: 360 };
+let quick = null;
+
+function showQuick(data) {
+  if (!quick || quick.isDestroyed()) {
+    quick = new BrowserWindow({
+      width: QUICK.w, height: QUICK.h, transparent: true, frame: false, resizable: false, skipTaskbar: true,
+      alwaysOnTop: true, maximizable: false, minimizable: false, fullscreenable: false, show: false,
+      hasShadow: false, title: 'Pointy quick actions', webPreferences: prefs,
+    });
+    quick.setAlwaysOnTop(true, 'pop-up-menu');
+    quick.setContentProtection(true);
+    quick.loadFile(path.join(__dirname, 'quick.html'));
+    quick.on('blur', () => quick.hide());  // clicking anywhere else closes it
+  }
+  const p = screen.getCursorScreenPoint(), area = screen.getDisplayNearestPoint(p).workArea;
+  const clampTo = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  quick.setBounds({
+    x: clampTo(p.x + 10, area.x + 8, area.x + area.width - QUICK.w - 8),
+    y: clampTo(p.y + 14, area.y + 8, area.y + area.height - QUICK.h - 8), width: QUICK.w, height: QUICK.h,
+  });
+  const go = () => {
+    quick.webContents.send('msg', { t: 'quick_menu', d: data });
+    quick.show();
+    quick.focus();
+  };
+  if (quick.webContents.isLoading()) quick.webContents.once('did-finish-load', go); else go();
+}
+
 function expand() {
   if (!notch) return;
   notch.webContents.send('msg', { t: 'expand' });
@@ -130,6 +161,8 @@ ipcMain.on('ui', (_e, what) => {
     expanded = false;
     notch.setBounds(topCentre(PILL));
     if (fullscreen) notch.hide();
+  } else if (what === 'quick_close') {
+    if (quick && !quick.isDestroyed()) quick.hide();
   } else if (what === 'quit') {
     quit();
   }

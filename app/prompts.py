@@ -4,6 +4,8 @@ MAX_STEPS = 5
 MAX_NODES, MAX_BARS = 8, 8  # sketches: parts of an idea, values in a chart
 SHAPES = ("circle", "box", "underline", "line", "arrow", "check", "cross", "note")  # freehand drawing
 MAX_SHAPES = 8
+NODE_KINDS = ("flow", "timeline", "mindmap")  # diagrams narrated part by part, each drawn while its sentence is spoken
+SKETCH_KINDS = (*NODE_KINDS, "bars", "pie", "line", "picture")
 MAX_TRANSLATE = 25  # blocks of on-screen text translated in one answer
 ACTIONS = ("open", "click", "double_click", "right_click", "type", "key", "scroll_down", "scroll_up")
 POINTER_ACTIONS = ("click", "double_click", "right_click")  # these need a place on screen
@@ -20,7 +22,8 @@ worker ("task").
 Never say you can't do one of these. If a request is unclear or sounds misheard, ask one short question
 in "say" (e.g. "Do you want me to draw a diagram of this page?") instead of refusing.
 
-Reply with ONLY a JSON object:
+Reply with ONLY a JSON object. "say" and "steps" are always there; include any other field ONLY when you use
+it, and leave the rest out (every field you leave out counts as empty, and writing empty fields wastes time):
 {"say": str, "details": str, "steps": [{"say": str, "mark": str, "label": str, "bbox_2d": [x1, y1, x2, y2]}],
  "act": {"action": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str},
  "remember": [str], "forget": [int], "search": str,
@@ -146,7 +149,7 @@ SCHEMA = {
         "sketch": {
             "type": "object",
             "properties": {
-                "kind": {"type": "string", "enum": ["none", "flow", "timeline", "mindmap", "bars", "pie", "line", "picture"]},
+                "kind": {"type": "string", "enum": ["none", *SKETCH_KINDS]},
                 "title": {"type": "string"},
                 "nodes": {"type": "array", "maxItems": MAX_NODES, "items": {
                     "type": "object",
@@ -193,8 +196,9 @@ SCHEMA = {
             "additionalProperties": False,
         }},
     },
-    "required": ["say", "details", "steps", "act", "remember", "forget", "search", "sketch", "task", "draw", "watch",
-                 "remind", "cancel_reminders", "clipboard", "translate"],
+    # Only these are required: the rest are left out unless used, so the model doesn't spend ~100 tokens
+    # (seconds on a local GPU) writing empty fields before every answer.
+    "required": ["say", "steps"],
     "additionalProperties": False,
 }
 PICTURE = """Draw {what} as a simple, clean SVG line drawing (viewBox="0 0 200 200", stroke="black",
@@ -211,6 +215,7 @@ WATCH_SCHEMA = {"type": "object", "properties": {"happened": {"type": "boolean"}
                 "required": ["happened", "say"], "additionalProperties": False}
 TIME_NOTE = "\n\n(It is {now} now.)"
 CLIPBOARD_NOTE = "\n\nText on the user's clipboard (what they copied):\n\"\"\"\n{text}\n\"\"\""
+QUICK_NOTE = "\n\nThe text the user selected:\n\"\"\"\n{text}\n\"\"\"\nWork on this text, not on the rest of the screen."
 SELECTION_NOTE = ("\n\nThe user selected this text and pressed the explain key:\n\"\"\"\n{text}\n\"\"\"\n"
                   "Explain it in plain words: \"say\" gives the gist in 1-2 sentences, \"details\" explains it "
                   "properly (what it means, key terms, anything tricky). If it's code, say what it does. If it's "

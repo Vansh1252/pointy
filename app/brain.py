@@ -70,7 +70,7 @@ def follow_up(question, past, image, plain):
     return [*t["msgs"], {"role": "assistant", "content": t["raw"]}]
 
 
-def ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
+def ask(text, past, region=None, extra="", reuse_page=False, on_say=None, stop=None, read_page=True):
     question = text
     if region:
         img, geom = screen.grab_screen()
@@ -91,7 +91,7 @@ def ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
     if reuse_page:
         if last_page[0]:
             context += pagetext.page_note(last_page[0])
-    elif pagetext.wants_page(text):  # after the screenshot, so the select-all highlight never shows in it
+    elif read_page and pagetext.wants_page(text):  # after the screenshot, so the select-all highlight never shows in it
         last_page[0] = page = pagetext.read_page()
         if page:
             context += pagetext.page_note(page)
@@ -122,7 +122,7 @@ def ask(text, past, region=None, extra="", reuse_page=False, on_say=None):
                 "temperature": 0.2,
                 "max_tokens": 1500,  # room for a written answer + 5 steps; stops a rambling model running for minutes
                 "stream": False,
-            }, settings(), on_say=on_say)
+            }, settings(), on_say=on_say, stop=stop)
             break
         except RuntimeError as e:
             fit = llm.context_overflow(str(e))

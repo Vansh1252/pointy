@@ -138,8 +138,7 @@ def run(goal, reply, geom, say_first, ask_next=None, wait=None):
         step = next_step(act, geom)
     else:
         ending = "That's a lot of steps, so I'll stop here. Ask me to carry on if you need more."
-    bus.history.append({"role": "assistant", "content": "Taught step by step: " + "; ".join(done) + ". " + (ending or "Stopped.")})
-    del bus.history[:-12]
+    bus.remember_turn({"role": "assistant", "content": "Taught step by step: " + "; ".join(done) + ". " + (ending or "Stopped.")})
     if ending:
         mouth.speak(ending)
     bus.ui.put(("teach_end", (ending, done)))

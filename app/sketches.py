@@ -42,7 +42,6 @@ def _piece(strokes, texts, dur=0.75):
             "texts": texts, "t0": None, "dur": dur}
 
 
-NODE_KINDS = ("flow", "timeline", "mindmap")  # narrated: each part is drawn while its sentence is spoken
 DATA_KINDS = ("bars", "pie", "line", "picture")  # draw themselves, one piece after another
 
 
@@ -362,7 +361,6 @@ LAYOUTS = {"flow": _flow, "timeline": _timeline, "mindmap": _mindmap, "bars": _b
 
 
 # ---------- freehand drawings anywhere on the screen ----------
-SHAPES = ("circle", "box", "underline", "line", "arrow", "check", "cross", "note")
 
 
 def shape_strokes(shape, rect):

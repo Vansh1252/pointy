@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Pointy quick actions</title>
+<link rel="stylesheet" href="quick.css">
+</head>
+<body>
+<div id="menu" role="menu" aria-label="What to do with the selected text">
+  <p id="preview"></p>
+  <div id="items">
+    <button type="button" role="menuitem" data-action="explain"><kbd>1</kbd>Explain it</button>
+    <button type="button" role="menuitem" data-action="summarise"><kbd>2</kbd>Summarise it</button>
+    <button type="button" role="menuitem" data-action="translate"><kbd>3</kbd>Translate to English</button>
+    <button type="button" role="menuitem" data-action="rewrite"><kbd>4</kbd>Rewrite it better<em>to clipboard</em></button>
+    <button type="button" role="menuitem" data-action="reply"><kbd>5</kbd>Write a reply<em>to clipboard</em></button>
+  </div>
+  <form id="ask" autocomplete="off">
+    <input id="question" placeholder="Or ask anything about it…" spellcheck="false">
+  </form>
+</div>
+<script src="quick.js"></script>
+</body>
+</html>
