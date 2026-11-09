@@ -419,6 +419,7 @@ P.on((m) => {
     case 'level': S.level = d[0]; S.input = d[1]; break;
     case 'expand': open('chat'); break;
     case 'open_tab': open(d); break;
+    case 'peek': document.body.classList.toggle('away', !d); break;
     case 'blur': setTimeout(() => { if (!document.hasFocus()) close(); }, 150); break;
     case 'engine_down':
       addChat({ role: 'dim', text: "Pointy's engine stopped. Its log is in %APPDATA%\\Pointy\\pointy.log. Restart Pointy to carry on." });

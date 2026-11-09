@@ -12,6 +12,10 @@ const PANEL = { w: 460, h: 700 };
 let lastHello = null;
 let py, notch, tray, overlays = [], quitting = false, paused = false, fullscreen = false, expanded = false;
 
+// Chromium stops painting a window it thinks is covered, and the full-screen overlay sits above the notch:
+// the pill could freeze halfway through an animation. The windows are always visible, so skip that check.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+
 if (!app.requestSingleInstanceLock()) {  // already running: that copy opens its panel
   console.log('Pointy is already running, so its panel was opened. Close it from the tray (or Ctrl + C in its terminal) to restart it.');
   app.exit(0);
@@ -50,13 +54,56 @@ function route(m) {
   if (m.t === 'open') return expand();
   if (m.t === 'quick_menu') return showQuick(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
-  if (m.t === 'fullscreen') {  // stay out of the way of games and videos
-    fullscreen = m.d;
-    if (fullscreen && !expanded) notch.hide(); else notch.showInactive();
+  if (m.t === 'fullscreen') fullscreen = m.d;  // stay out of the way of games and videos
+  if (m.t === 'state') {
+    if (REST.includes(m.d) && !REST.includes(peek.state)) peek.lingerUntil = Date.now() + 2500;  // a moment to see it end
+    peek.state = m.d;
   }
+  if (m.t === 'unread' || m.t === 'hint') peek.lingerUntil = Date.now() + 6000;  // "Full answer ready", "Task done"
+  if (m.t === 'glance') peek.follow = m.d.follow_up;
+  if (m.t === 'pin') peek.pinned = m.d;  // the welcome tour shows it the whole time
   if (m.t === 'hello') { paused = m.d.paused; lastHello = m; buildTrayMenu(); }
   if (m.t === 'settings') lastHello = { t: 'hello', d: { ...lastHello.d, settings: m.d } };
   broadcast(m);
+}
+
+// ---------- the notch hides until it's wanted ----------
+// Hidden, it lets clicks through (browser tabs sit right there). It slides down when the mouse is pushed to the
+// top edge in the middle of the screen, while Pointy listens, thinks, works or teaches, and briefly when
+// something new comes in; it slides away again once the mouse leaves and nothing is going on.
+const REST = ['idle', 'paused'];
+const peek = { shown: false, hover: false, leaveAt: 0, pinned: false, follow: false, state: 'idle', lingerUntil: 0 };
+let hideTimer = null;
+
+function notchWanted(now) {
+  if (expanded) return true;
+  if (fullscreen) return false;
+  return peek.pinned || peek.hover || peek.follow || !REST.includes(peek.state) || now < peek.lingerUntil;
+}
+
+function updateNotch(p) {
+  const now = Date.now();
+  const top = screen.getPrimaryDisplay().bounds;
+  if (!peek.hover) {  // the mouse pushed against the top edge, in the middle
+    peek.hover = !fullscreen && p.y <= top.y + 2 && Math.abs(p.x - (top.x + top.width / 2)) < 220;
+  } else {
+    const b = notch.getBounds();
+    const near = p.x >= b.x - 16 && p.x <= b.x + b.width + 16 && p.y <= b.y + b.height + 16;
+    if (near) peek.leaveAt = 0;
+    else if (!peek.leaveAt) peek.leaveAt = now + 450;  // a short grace, so a wobble doesn't hide it
+    else if (now > peek.leaveAt) { peek.hover = false; peek.leaveAt = 0; }
+  }
+  const want = notchWanted(now);
+  if (want === peek.shown || !notch || notch.isDestroyed()) return;
+  peek.shown = want;
+  clearTimeout(hideTimer);
+  if (want) {
+    notch.showInactive();
+    notch.webContents.send('msg', { t: 'peek', d: true });
+  } else {
+    notch.webContents.send('msg', { t: 'peek', d: false });
+    hideTimer = setTimeout(() => { if (!peek.shown && !expanded) notch.hide(); }, 380);  // after it slides away
+  }
 }
 
 // ---------- windows ----------
@@ -110,7 +157,7 @@ function makeNotch() {
   notch.setAlwaysOnTop(true, 'pop-up-menu');
   notch.setContentProtection(true);
   notch.loadFile(path.join(__dirname, 'notch.html'));
-  notch.once('ready-to-show', () => notch.showInactive());
+
   notch.on('blur', () => notch.webContents.send('msg', { t: 'blur' }));
   notch.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 }
@@ -155,12 +202,13 @@ ipcMain.on('ui', (_e, what) => {
   if (what === 'open') {          // grow the window first; the page then morphs the pill into the panel
     expanded = true;
     notch.setBounds(topCentre(PANEL));
+    notch.webContents.invalidate();  // repaint at the new size straight away
     notch.show();
     notch.focus();
   } else if (what === 'closed') { // the page finished shrinking back into the pill
     expanded = false;
     notch.setBounds(topCentre(PILL));
-    if (fullscreen) notch.hide();
+    notch.webContents.invalidate();
   } else if (what === 'quick_close') {
     if (quick && !quick.isDestroyed()) quick.hide();
   } else if (what === 'quit') {
@@ -202,6 +250,7 @@ app.whenReady().then(() => {
   let last = '';
   setInterval(() => {
     const p = screen.getCursorScreenPoint();
+    updateNotch(p);
     const key = p.x + ',' + p.y;
     if (key === last) return;
     last = key;

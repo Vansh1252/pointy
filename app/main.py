@@ -223,6 +223,7 @@ def handle(kind, data):
         elif already and not data["steps"] and not data.get("sketch"):
             send("finish", None)  # the early bubble now ends like a normal one
     elif kind == "intro":  # a step of the welcome tour
+        send("pin", True)  # the pill stays out while the tour points at it
         if data["rect"] and data["mark"]:
             mark_and_say(data["text"], data["label"], data["mark"], data["rect"])
         else:
@@ -230,6 +231,7 @@ def handle(kind, data):
     elif kind == "intro_tab":
         send("open_tab", data)
     elif kind == "intro_end":
+        send("pin", False)
         send("clear", "ink")
         send("finish", None)
     elif kind == "quick_menu":  # selected text: show the menu of what to do with it
