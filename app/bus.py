@@ -8,6 +8,7 @@ jobs = queue.Queue()    # ("text"|"voice"|"clear", payload) for the worker threa
 history = []            # text-only past turns; only the worker thread touches it
 paused = threading.Event()
 cancel = threading.Event()
+working = threading.Event()  # the worker is busy with a question (the intro waits for the user's first one)
 
 
 def rest_state():

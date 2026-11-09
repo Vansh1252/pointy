@@ -359,6 +359,7 @@ def quick(action, question=""):
 def worker():
     while True:
         kind, data = bus.jobs.get()
+        bus.working.set()
         try:
             if kind == "note":  # something to keep in the conversation (e.g. a finished background task)
                 bus.remember_turn({"role": "assistant", "content": data})
@@ -403,6 +404,8 @@ def worker():
         except Exception as e:
             log.exception("question failed")
             bus.ui.put(("reply", (str(e) if isinstance(e, RuntimeError) else f"Something went wrong: {e}", None, None)))
+        finally:
+            bus.working.clear()
 
 
 def watch(until):

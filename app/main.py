@@ -23,6 +23,7 @@ from . import ears
 from . import hands
 from . import history
 from . import hotkeys
+from . import intro
 from . import llm
 from . import marks
 from . import memory
@@ -221,6 +222,16 @@ def handle(kind, data):
             say(data["say"], sticky=bool(data["steps"]))
         elif already and not data["steps"] and not data.get("sketch"):
             send("finish", None)  # the early bubble now ends like a normal one
+    elif kind == "intro":  # a step of the welcome tour
+        if data["rect"] and data["mark"]:
+            mark_and_say(data["text"], data["label"], data["mark"], data["rect"])
+        else:
+            say(data["text"], data["label"], data["target"], sticky=True)
+    elif kind == "intro_tab":
+        send("open_tab", data)
+    elif kind == "intro_end":
+        send("clear", "ink")
+        send("finish", None)
     elif kind == "quick_menu":  # selected text: show the menu of what to do with it
         send("quick_menu", data)
     elif kind == "translate":
@@ -286,6 +297,7 @@ def handle(kind, data):
     elif kind == "log":
         chat("you" if data[0] == "You" else "pointy", data[1])
     elif kind == "escape":
+        intro.stop()
         bus.cancel.set()  # stops a question that's still thinking, or an answer being presented
         send("escape", None)
         mouth.stop_speaking()
@@ -301,7 +313,7 @@ def settings_form():
 
 
 def draft(form):
-    d = config.validate({**form, "voice": mouth.voice_id(form.get("voice", ""))})
+    d = config.validate({**cfg, **form, "voice": mouth.voice_id(form.get("voice", ""))})  # keys the form lacks stay as they are
     return d, str(form.get("key", "")).strip(), str(form.get("fast_key", "")).strip()
 
 
@@ -409,6 +421,8 @@ def command(msg):
             action()
     elif c == "pause":
         toggle_pause()
+    elif c == "intro":  # "Show the intro" in the tray or Settings
+        intro.start()
     elif c == "quit":
         bus.ui.put(("quit", None))
 
@@ -503,6 +517,8 @@ def main():
                          (hands.start_apps, "apps-warmup")):  # so "open" is instant
         threading.Thread(target=target, daemon=True, name=name).start()
     brain.prewarm(force=True)
+    if not cfg["intro_done"]:  # first start: the welcome tour, once the windows have settled
+        threading.Timer(2.5, intro.start).start()
     try:
         run()
     finally:

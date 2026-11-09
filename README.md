@@ -4,6 +4,9 @@ A screen buddy for Windows. Hold **Ctrl + Shift**, talk, and let go. Pointy look
 
 You can change the shortcut in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 or Scroll Lock). Tapping the keys quickly does nothing, and if you press another key while holding them (like Ctrl + Shift + T in a browser), Pointy assumes you're using a shortcut and stops listening.
 
+## The first start
+The first time Pointy opens, it gives you a one-minute tour. The arrow flies to each thing and explains it out loud: the bar at the top (its home), asking with **Ctrl + Shift** (and then it's your turn: ask it a real question), circling something to ask about just that, quick actions on selected text, dictation, and teach mode. If it can't reach a model yet, the last step opens Settings and tells you how to connect one. Press **Esc** to skip it. You can watch it again any time: **Show the intro** in the tray menu, or **Show the intro again** in Settings.
+
 ## What it can do
 - **Answer questions about what's on your screen**: "what does this error mean?", "where's the export button?", "summarize this page".
 - **Teach you step by step**: ask "how do I…?" ("how do I export this as a PDF?", "walk me through turning on dark mode") and Pointy shows **one step at a time**: it circles the thing to click, says what to do, and waits while **you** do it. When you've clicked it (or typed, pressed the keys, or scrolled), it looks at the screen again and shows the next step, until it says you're done. Click the wrong thing and it gently points you back. The pill says **Your turn** while it waits. Esc stops; it gives up politely if you leave it for 2½ minutes. Pointy never clicks for you in this mode.
@@ -101,4 +104,4 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard, how long speech-t
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 82 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 83 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.

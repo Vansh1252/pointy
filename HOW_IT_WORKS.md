@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 82 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 83 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -56,6 +56,7 @@ Each module has one job. The groups below follow the path a question takes.
 | `hotkeys.py` | Global keys: hold Ctrl + Shift to ask, Ctrl + Alt to dictate, Esc, and Enter/Esc to approve actions. |
 | `hands.py` | Clicks, typing, key presses and scrolling for "act for you", and pasting dictation. |
 | `conversation.py` | The worker thread: turns a question into an answer and presents it, runs act-for-you, and runs background tasks. |
+| `intro.py` | The welcome tour on the first start (`intro_done` in the settings), and from the tray or Settings: steps shown through `("intro", ...)` events, a "your turn" step that waits for the user's first real question (`bus.working`), and Settings opened last if no model answers yet. |
 | `teach.py` | Teach mode for "how do I…?": shows one step, waits for the user to do it (a click on the target, typing then Enter or a pause, or the screen changing), then asks the model for the next step on a fresh screenshot (`brain.ask_next` with `prompts.TEACH_SYSTEM`). |
 | `tasks.py` | The background-task agent. It has no Pointy imports: the functions it may use are passed in. |
 
@@ -273,7 +274,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 82 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 83 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,
@@ -282,7 +283,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - fullscreen detection, and every engine event turned into JSON for the windows,
 - Fast mode routing, snapping to real controls, and teach mode waiting for each step,
 - screen translations, and follow-up listening ignoring room noise,
-- quick actions on selected text (none of them also reads the whole page), the saved chat log,
+- the welcome tour (with and without a model, and Esc), quick actions on selected text (none of them also reads the whole page), the saved chat log,
 - a cancelled question hanging up and staying quiet, stale links, the Ollama re-check, and every `bus.ui` event kind having a handler in `main.handle`.
 
 Run the tests after every change. `pyflakes app/` catches unused imports and names that don't exist.

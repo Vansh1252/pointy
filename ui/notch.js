@@ -365,6 +365,7 @@ F('rate').addEventListener('input', rangeFill);
 $('#save').addEventListener('click', () => P.send({ cmd: 'save', form: collect() }));
 $('#refresh-models').addEventListener('click', () => P.send({ cmd: 'models', form: collect() }));
 $('#test').addEventListener('click', () => P.send({ cmd: 'test', form: collect() }));
+$('#intro').addEventListener('click', () => { close(); P.send({ cmd: 'intro' }); });
 $('#preview').addEventListener('click', () => P.send({ cmd: 'preview_voice', form: collect() }));
 
 function note(text) {
@@ -417,6 +418,7 @@ P.on((m) => {
     case 'unread': if (!S.open) { S.unread = true; updateHint(); } break;
     case 'level': S.level = d[0]; S.input = d[1]; break;
     case 'expand': open('chat'); break;
+    case 'open_tab': open(d); break;
     case 'blur': setTimeout(() => { if (!document.hasFocus()) close(); }, 150); break;
     case 'engine_down':
       addChat({ role: 'dim', text: "Pointy's engine stopped. Its log is in %APPDATA%\\Pointy\\pointy.log. Restart Pointy to carry on." });

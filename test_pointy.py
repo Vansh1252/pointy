@@ -590,7 +590,9 @@ def test_every_engine_event_reaches_the_ui_as_json():
               ("answer", reply), ("step", (0, 2, reply["steps"][0], rect)), ("done", None),
               ("act_preview", (act, rect, True)), ("memory", (["likes tea"], [])), ("act_clear", None),
               ("act_end", ("All done.", ["Click Save"])), ("reminder", "Reminder: stretch"), ("notice", "No mic."),
-              ("log", ("You", "hello")), ("escape", None), ("translate", [((10, 10, 200, 40), "Hello")]), ("teach_step", (1, {"say": "Click Save.", "mark": "circle", "rect": rect})),
+              ("log", ("You", "hello")), ("escape", None), ("translate", [((10, 10, 200, 40), "Hello")]), ("intro", {"text": "Hi!", "label": "Welcome", "target": (500, 400), "mark": None, "rect": None}),
+              ("intro", {"text": "Up here.", "label": "1 of 5", "target": None, "mark": "circle", "rect": rect}),
+              ("intro_tab", "settings"), ("intro_end", None), ("teach_step", (1, {"say": "Click Save.", "mark": "circle", "rect": rect})),
               ("teach_end", ("Done!", ["Click Save"])), ("teach_end", (None, []))]
     try:
         for kind, data in events:
@@ -1334,6 +1336,44 @@ def test_chat_history_is_kept_and_cleared():
         assert history.recent() == []
     finally:
         main.send = real
+
+def test_the_welcome_tour():
+    from app import intro
+    real = (intro.speak, config.save_config, intro.time.sleep, config.cfg["intro_done"], ears.mic.stream)
+    intro.speak = lambda text, stop: None
+    config.save_config = lambda: None
+    intro.time.sleep = lambda s: None
+    def tour(reachable, tried=True, stop_after=None):
+        stop = threading.Event()
+        if stop_after is not None:
+            count = [0]
+            def speak(text, s):
+                count[0] += 1
+                if count[0] >= stop_after:
+                    s.set()  # Esc
+            intro.speak = speak
+        drain()
+        intro.run(stop, check=lambda: reachable, ask=lambda s: tried)
+        intro.speak = lambda text, stop: None
+        return drain()
+    try:
+        config.cfg["intro_done"] = False
+        events = tour(reachable=False)  # no brain yet: it opens Settings and says how to set one up
+        steps = [d for k, d in events if k == "intro"]
+        assert ("intro_tab", "settings") in events and any("Fast mode" in s["text"] for s in steps)
+        assert len(steps) == 6 and steps[1]["mark"] == "circle" and steps[1]["rect"]  # circles the pill at the top
+        assert events[-1] == ("intro_end", None) and config.cfg["intro_done"]  # shown once, not on every start
+        class Stream:
+            active = True
+        ears.mic.stream = Stream()  # a microphone, and a brain: "your turn" to ask a real question
+        steps = [d for k, d in tour(reachable=True) if k == "intro"]
+        assert any("your turn" in s["label"] for s in steps) and any(s["text"].startswith("Nice!") for s in steps)
+        steps = [d for k, d in tour(reachable=True, tried=False) if k == "intro"]
+        assert any(s["text"].startswith("No rush") for s in steps)
+        events = tour(reachable=True, stop_after=1)  # Esc during the first step: it ends right there
+        assert [k for k, _ in events] == ["intro", "intro_end"]
+    finally:
+        intro.speak, config.save_config, intro.time.sleep, config.cfg["intro_done"], ears.mic.stream = real
 
 if __name__ == "__main__":
     conversation.start_worker()

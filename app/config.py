@@ -49,6 +49,7 @@ RATE_RANGE = (-5, 5)
 DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b-instruct",
             "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "natural:en_US-lessac-medium", "rate": 0, "whisper": "small.en", "buddy": True,
             "confirm_actions": True, "web_search": True, "wake_word": False, "follow_up": True,
+            "intro_done": False,  # the welcome tour has been shown (it runs on the first start)
             # Fast mode: questions go to a quick online vision model instead (the main model stays for when it's off)
             "fast": False, "fast_provider": "Gemini", "fast_url": PROVIDERS["Gemini"], "fast_model": "gemini-2.5-flash"}
 
@@ -92,7 +93,7 @@ def validate(raw):
     rate = raw.get("rate")
     if isinstance(rate, (int, float)) and not isinstance(rate, bool):
         c["rate"] = int(min(max(rate, RATE_RANGE[0]), RATE_RANGE[1]))
-    for k in ("web_search", "confirm_actions", "buddy", "wake_word", "fast", "follow_up"):
+    for k in ("web_search", "confirm_actions", "buddy", "wake_word", "fast", "follow_up", "intro_done"):
         if isinstance(raw.get(k), bool):
             c[k] = raw[k]
     if "provider" not in raw:  # fresh install

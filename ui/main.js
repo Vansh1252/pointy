@@ -174,6 +174,7 @@ function buildTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Pointy', click: expand },
     { label: 'Pause listening', type: 'checkbox', checked: paused, click: () => toEngine({ cmd: 'pause' }) },
+    { label: 'Show the intro', click: () => toEngine({ cmd: 'intro' }) },
     { type: 'separator' },
     { label: 'Quit', click: quit },
   ]));
