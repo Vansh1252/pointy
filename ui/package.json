@@ -1,14 +1,70 @@
 {
   "name": "pointy",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "A screen buddy that sees your screen, points at things and talks you through them.",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "postinstall": "install-electron"
+    "postinstall": "install-electron",
+    "dist": "electron-builder --win nsis --publish never"
   },
   "devDependencies": {
-    "electron": "45.2.3"
+    "electron": "45.2.3",
+    "electron-builder": "26.18.0"
+  },
+  "author": "Vansh sanklecha",
+  "build": {
+    "appId": "com.vansh.pointy",
+    "productName": "Pointy",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "*.html",
+      "*.css",
+      "notch.js",
+      "overlay.js",
+      "quick.js",
+      "setup.js",
+      "icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../build/engine",
+        "to": "engine",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
+        ]
+      }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Vansh1252",
+        "repo": "pointy"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Pointy",
+      "artifactName": "Pointy-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
   }
 }

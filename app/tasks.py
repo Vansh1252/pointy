@@ -12,7 +12,8 @@ from pathlib import Path
 
 TOOLS = ("search", "read_url", "write_file", "read_file", "list_files", "finish")
 MAX_TURNS = 14
-EXTENSIONS = (".md", ".txt", ".csv", ".json", ".html")
+EXTENSIONS = (".md", ".txt", ".csv", ".json")  # no .html: it would open in the browser from a local file
+RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 RESULT_CHARS = 4000   # how much of a tool result the model sees on the next turn
 OLD_RESULT_CHARS = 500  # older results are shortened so long jobs fit in the model's context
 
@@ -51,7 +52,18 @@ SCHEMA = {
 def safe_name(name):
     """A plain file name inside the task folder: no folders, no tricks, a known extension."""
     name = re.sub(r"[^\w\-. ]", "", Path(str(name)).name).strip(" .")[:80] or "notes.md"
+    if name.split(".")[0].lower() in RESERVED:  # Windows device names, e.g. "con.md"
+        name = "file-" + name
     return name if name.lower().endswith(EXTENSIONS) else name + ".md"
+
+
+def defuse_csv(text):
+    """Spreadsheet cells starting with = + - @ run as formulas in Excel (a model could write a harmful one):
+    such cells get a leading ' so they show as text. Numbers like -5 stay numbers."""
+    def cell(c):
+        s = c.strip().strip('"')
+        return "'" + c if s[:1] in "=+-@" and not re.fullmatch(r"[-+]?[\d.,]+%?", s) else c
+    return "\n".join(",".join(cell(c) for c in line.split(",")) for line in text.split("\n"))
 
 
 def task_folder(root, task):
@@ -76,7 +88,8 @@ def run_tool(step, folder, search, fetch):
         return fetch(url) or "Couldn't read that page (it may need JavaScript, or blocks robots). Try another link."
     if tool == "write_file":
         path = folder / safe_name(step.get("name"))
-        path.write_text(step.get("content", "")[:200_000], encoding="utf-8")
+        content = step.get("content", "")[:200_000]
+        path.write_text(defuse_csv(content) if path.suffix.lower() == ".csv" else content, encoding="utf-8")
         return f"Saved {path.name} ({len(step.get('content', ''))} characters)."
     if tool == "read_file":
         path = folder / safe_name(step.get("name"))

@@ -30,6 +30,23 @@ The first start downloads Electron (about 100 MB), then Pointy gives you a one-m
 
 Ctrl + C in the console, or **Quit** in the tray menu, closes Pointy.
 
+### Make a one-click installer
+To give Pointy to someone without Python or Node, build `Pointy-Setup-<version>.exe`:
+
+```
+.venv\Scripts\python build_installer.py
+```
+
+It bundles its own Python with every package, so the person installing needs nothing else. The installer needs no admin rights: it installs for the current user, adds Start menu and desktop shortcuts, starts Pointy, and from then on Pointy starts with Windows (turn that off in Settings → Behaviour). Windows SmartScreen will warn that the installer is from an unknown publisher until it's code-signed: **More info → Run anyway**. Speech and voice models still download the first time they're used.
+
+**Updates reach installed copies on their own.** Pointy checks this repo's GitHub Releases when it starts and every 6 hours, downloads a newer version in the background, and installs it when Pointy closes (or right away from **Restart to update** in the tray). To ship one, bump `version` in `ui/package.json`, build, and attach three files from `ui\dist` to a release tagged with that version:
+
+```
+gh release create v2.1.0 ui\dist\Pointy-Setup-2.1.0.exe ui\dist\Pointy-Setup-2.1.0.exe.blockmap ui\dist\latest.yml
+```
+
+The repo has to be public for installed copies to see its releases.
+
 ## What it looks like
 
 <table>
@@ -62,7 +79,7 @@ You can change the ask key in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 or
 - **Shows what it hears**: the bubble shows your words live as you speak, so you can spot a mishearing before it answers.
 - **Starts talking sooner**: answers are streamed, so the voice starts as soon as the first line is written.
 - **Just ask a follow-up**: after a spoken answer it keeps listening for 6 seconds, so you can say "and how do I undo that?" without the hotkey (a soft coral ring breathes round the arrow while it waits). Coughs, clicks and the "Thank you." that speech models hear in background noise are ignored. On an unchanged screen a follow-up reuses the same request, so it's faster (13 s instead of 34 s in one test).
-- **Web search**: when a question needs facts that aren't on your screen, Pointy searches DuckDuckGo (no key needed), reads the top pages, answers, and lists its sources. Only the search words leave your PC, never your screenshot.
+- **Web search**: when a question needs facts that aren't on your screen, Pointy searches DuckDuckGo (no key needed), reads the top pages, answers, and lists its sources. Your screenshot never goes to the search: DuckDuckGo gets the search words (which the model writes, so they can include something from your screen), and the top two result pages see an ordinary visit from your PC. It only ever fetches public web addresses, never this PC or your local network.
 - **Read the whole page**: "summarise this", "explain this article": in browsers, Word, Notepad and PDF readers it copies the full text of the window (then puts your clipboard back), so it can answer about parts scrolled out of view. Never in terminals or unknown apps.
 
 ### Learn
@@ -71,17 +88,20 @@ You can change the ask key in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 or
 - **Draw on your screen**: "draw a circle here and write 'check'", "cross out the due date and write 'paid'": circles, boxes, underlines, arrows, ticks, crosses and handwritten notes. "Here" means where your mouse is.
 - **Translate your screen**: "translate this page to English", "what does this say in English?" Each translation is laid over the original text on a paper label. Esc or your next question removes them.
 - **Quick actions on selected text**: select text anywhere and press **Ctrl + Shift + Space**. A small menu opens by the mouse: **Explain**, **Summarise**, **Translate to English**, **Rewrite it better** and **Write a reply** (those two land on your clipboard, ready to paste), or type any question about it. Pick with the mouse, the keys 1-5, or the arrows and Enter. In terminals it copies with Ctrl + Shift + C, so a running program is never stopped.
+- **Type to ask**: press **Ctrl + Shift + Space** with nothing selected, and a box opens by the mouse to type a question about your screen. For quiet offices, late nights, or a PC without a microphone.
 - **Clipboard helper**: "rewrite what I copied more politely", "make this a table and copy it". Pointy only reads your clipboard when you mention copying, the clipboard or pasting.
 
 ### Get things done
-- **Do it for you**: "click Save", "open Settings and turn on dark mode". It works one action at a time (open, click, type, press keys or scroll), looking at the screen again before each one. By default it circles each action and waits: **Enter** does it, **Esc** stops. Turn off "Ask before each action" in Settings for auto mode, where moving the mouse stops it. It stops after 12 actions or if it repeats itself, and never types passwords or payment details.
+- **Do it for you**: "click Save", "open Settings and turn on dark mode". It works one action at a time (open, click, type, press keys or scroll), looking at the screen again before each one. By default it circles each action and waits: **Enter** does it, **Esc** stops. Turn off "Ask before each action" in Settings for auto mode, where moving the mouse stops it; even then, opening something Pointy chose by itself, and typing or pressing keys in a terminal, wait for **Enter**. It only acts when your own words ask it to (a web page saying "open this" doesn't count), never opens terminals or system tools, stops after 12 actions or if it repeats itself, and refuses to type into a password box (it checks the box itself, through Windows). If you don't answer within a minute, it stops.
 - **Open sites and apps, and search them**: "open YouTube", "I need the calculator", "search YouTube for lofi music", "google best laptops". One step, no clicking around.
 - **Dictate anywhere**: hold **Ctrl + Alt**, speak, and let go: what you said is typed into the app you're in. Your clipboard is put back afterwards.
 - **Background tasks**: "research the best local vision models and write me a report", "make a spreadsheet comparing these laptops". A worker searches, reads, and saves `.md` reports or `.csv` spreadsheets into `Documents\Pointy\Tasks\` while you keep working, with a **Stop task** link in the chat. It can only search, read web pages and write in its own folder.
 - **Reminders and timers**: "remind me in 20 minutes to call Ravi", "set a timer for 5 minutes", "remind me at 6 pm to leave". Spoken when due, even after a restart.
-- **Watch mode**: "tell me when the download finishes". Pointy looks every few seconds and speaks up when it happens. "Stop watching" stops it.
+- **Watch mode**: "tell me when the download finishes". Pointy looks every few seconds (asking the model only when the screen has changed) and speaks up when it happens. "Stop watching" stops it.
 
 ### Make it yours
+- **Easy mode**: for people new to computers, older eyes, or anyone reading in a second language. A bigger speech bubble, a slower voice, and answers in short sentences with everyday words that describe things by how they look ("the blue Send button at the bottom right"). Settings → Behaviour.
+- **Private apps**: Pointy never takes a screenshot while one of these can be seen on the screen it would capture (not just when it's the window in front), and never copies text out of them: password managers by default, and anything you add (your banking app, a work chat) in Settings → Privacy. **Pause listening** in the tray stops it hearing you altogether.
 - **Remembers you**: "remember that I work at Webvoltz", "I prefer short answers". The **Memory & reminders** tab lists everything with a Forget link. Never passwords or card numbers.
 - **Chat history and search**: conversations stay in the Chat tab after a restart, grouped by day, and the search box finds any message. Kept on this PC (`%APPDATA%\Pointy\history.jsonl`); **Clear conversation** wipes them.
 - **Natural voices**: neural voices that run on your PC (Lessac, Ryan, Amy, Jenny, Alan), or any Windows voice, at the speed you like.
@@ -143,6 +163,6 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard (and how loud), ho
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 83 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 99 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
 
 The demo video is made with code, in [Remotion](https://www.remotion.dev): it recreates Pointy's look rather than recording the screen.

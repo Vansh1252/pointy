@@ -106,3 +106,14 @@ def snap(guess, label="", probe=None):
         return guess
     log.info("snapped %r to the %r control at %s", label, best[1], best[0])
     return tuple(float(v) for v in best[0])
+
+
+def focused_is_password():
+    """Whether the keyboard focus is in a password box (UI Automation knows, whatever the app looks like)."""
+    try:
+        uia, _, _ = _automation()
+        el = uia.GetFocusedElement()
+        return bool(el and el.CurrentIsPassword)
+    except Exception:
+        log.exception("couldn't check the focused control")
+        return False

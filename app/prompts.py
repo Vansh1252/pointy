@@ -222,6 +222,10 @@ SELECTION_NOTE = ("\n\nThe user selected this text and pressed the explain key:\
                   "in another language, translate it.")
 WATCHING_NOTE = ("\n\nRight now you are watching the screen for: {until}\n"
                  "If the user asks you to stop watching or to cancel it, set \"watch\" to \"stop\".")
+EASY_NOTE = ("\n\nEasy mode is on: the user may be new to computers, older, or reading in a second language. "
+             "Use short sentences and everyday words. No jargon; if a technical word can't be avoided, explain it "
+             "in a few words. Describe things by how they look and where they are (\"the blue Send button at the "
+             "bottom right\"). One small step at a time, and be patient and warm.")
 MOUSE_NOTE = "\n\n(The user's mouse pointer is at x={x}, y={y} on the screenshot's 0-1000 scale.)"
 CIRCLE_NOTE = ("\n\n(The user circled part of the screen while asking. It is outlined in orange in the first image "
                "and shown zoomed in in the second image. Their question is about that area. "

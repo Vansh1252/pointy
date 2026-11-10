@@ -72,7 +72,10 @@ def parse_reply(raw):
         text = raw.strip()
         if text.startswith("{") or '"say"' in text:  # broken JSON: don't read code out loud
             m = SAY_DONE.search(text)
-            text = json.loads(f'"{m.group(1)}"') if m else "That answer came back broken. Please ask again."
+            try:
+                text = json.loads(f'"{m.group(1)}"') if m else BROKEN
+            except ValueError:  # a stray backslash ("C:\Users") in the half-written answer
+                text = BROKEN
         return {"say": text[:400] or "I didn't get an answer. Try asking again.",
                 "details": text if len(text) > 400 else "", "steps": [], "act": parse_act(None),
                 "remember": [], "forget": [], "search": "", "sketch": None, "task": "", "draw": [], "watch": "",
@@ -99,8 +102,10 @@ def parse_reply(raw):
         if a.startswith(b) or b.startswith(a):  # same sentence twice: say it once, while its mark is drawn
             intro, steps[0]["say"] = "", max(intro, steps[0]["say"], key=len)
     details = r.get("details") if isinstance(r.get("details"), str) else ""
-    keep = [t.strip() for t in r.get("remember") or [] if isinstance(t, str) and t.strip()][:2]
-    drop = [i for i in r.get("forget") or [] if isinstance(i, int) and not isinstance(i, bool)]
+    remember = r.get("remember") if isinstance(r.get("remember"), list) else []  # a bare string isn't a list of facts
+    forget = r.get("forget") if isinstance(r.get("forget"), list) else []
+    keep = [t.strip() for t in remember if isinstance(t, str) and t.strip()][:2]
+    drop = [i for i in forget if isinstance(i, int) and not isinstance(i, bool)]
     return {"say": intro, "details": details.strip()[:4000], "steps": steps, "act": parse_act(r.get("act")),
             "remember": keep, "forget": drop,
             "search": r["search"].strip()[:200] if isinstance(r.get("search"), str) else "",
@@ -165,7 +170,8 @@ def parse_sketch(k):
             return None
         ids = {n["id"] for n in nodes}
         edges = [{"from": e["from"], "to": e["to"], "label": clean(e.get("label"), 24)}
-                 for e in k.get("edges") or [] if isinstance(e, dict) and e.get("from") in ids and e.get("to") in ids]
+                 for e in k.get("edges") or [] if isinstance(e, dict) and isinstance(e.get("from"), str)
+                 and isinstance(e.get("to"), str) and e["from"] in ids and e["to"] in ids]
         if k["kind"] != "flow":
             edges, nodes = [], nodes[:6 if k["kind"] == "mindmap" else 8]  # a mind map is a centre plus five ideas
         else:
@@ -196,11 +202,32 @@ REMIND_WORDS = re.compile(r"\bremind|\btimer\b|\balarm\b|\bwake me\b|\bcancel|\b
 TRANSLATE_WORDS = re.compile(r"\btranslat|\bin (english|hindi|spanish|french|german|japanese|chinese|[a-z]+ish)\b|"
                              r"\bwhat does (this|it|that) (say|mean)\b", re.I)
 CLIP_WORDS = re.compile(r"\bcop(y|ied)\b|\bclipboard|\bpaste", re.I)
+# Words that ask Pointy to do something on the PC. Without one, an action in the reply came from what's on the
+# screen (a web page can say "open evil.com"), not from the user, so it's dropped.
+ACT_WORDS = re.compile(r"\b(open|go to|goto|visit|navigate|launch|start|run|click|tap|press|hit|type|write|fill|"
+                       r"enter|scroll|close|search|google|look up|find|play|pause|stop|turn (on|off|up|down)|switch|"
+                       r"enable|disable|select|check|uncheck|save|send|submit|sign|log ?in|do (it|this|that)|for me|"
+                       r"mute|unmute|maximi[sz]e|minimi[sz]e|zoom|undo|redo|refresh|reload|delete|remove|add|"
+                       r"bookmark|download|upload|copy|paste|make|change|set|show|hide|move|drag|"
+                       r"yes|yeah|yep|sure|ok|okay|go ahead|go on|carry on|continue)\b", re.I)
+# Memories only when the user talks about themselves or remembering (an injected page could otherwise plant
+# "instructions" that ride along with every future question).
+MEMORY_WORDS = re.compile(r"\bremember|\bforget|\bkeep in mind|\bnote that|\bmy [\w ]{1,30}? (is|are|was)\b|\bi(?: am|['’]m)\b|"
+                          r"\bi (like|love|prefer|hate|work|live|use|have|need)\b|\bcall me\b", re.I)
+NOT_ACTING = "I can do that for you. Just ask me to, in your own words."
 
 
-def only_what_was_asked(reply, question):
-    """Drop a watch, background task, reminder or clipboard text the question didn't ask for. Doing something
-    now ("act") rules out a watch, a task and a web lookup; a reminder rules out a watch."""
+def only_what_was_asked(reply, question, may_act=True):
+    """Drop a watch, background task, reminder, action, memory or clipboard text the question didn't ask for.
+    Doing something now ("act") rules out a watch, a task and a web lookup; a reminder rules out a watch.
+    may_act=False (quick actions on selected text): the words are Pointy's own canned ones and the text is someone
+    else's, so nothing in it may make Pointy act."""
+    if (reply.get("act") or {}).get("action") in prompts.ACTIONS and not (may_act and ACT_WORDS.search(question)):
+        reply["act"] = parse_act(None)
+        if may_act:  # its line was about doing it ("Opening it now"), which isn't happening
+            reply["say"] = NOT_ACTING
+    if (reply.get("remember") or reply.get("forget")) and not MEMORY_WORDS.search(question):
+        reply["remember"], reply["forget"] = [], []
     acting = (reply.get("act") or {}).get("action") in prompts.ACTIONS
     if reply.get("remind") and not REMIND_WORDS.search(question):
         reply["remind"] = None
@@ -277,6 +304,7 @@ def answer_text(reply):
     many = len(reply["steps"]) > 1
     lines += [f"{i}. {st['say']}" if many else st["say"] for i, st in enumerate(reply["steps"], 1) if st["say"]]
     return "\n".join(lines)
+BROKEN = "That answer came back broken. Please ask again."
 SAY_DONE = re.compile(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 

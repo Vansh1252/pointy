@@ -29,7 +29,8 @@ NATURAL_VOICES = {  # id -> label in Settings. Each downloads once (about 63 MB)
     "natural:en_GB-jenny_dioco-medium": "Natural: Jenny (UK, female)",
     "natural:en_GB-alan-medium": "Natural: Alan (UK, male)",
 }
-VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+# A fixed commit of the voice collection, not the moving "main" branch: the files can never change under us.
+VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/cf910fb59f1d79ab3b625a63993a108751c6c25d"
 
 
 def is_natural(voice):
@@ -282,8 +283,10 @@ def stop_speaking():
 
 
 def speak(text, voice=None, rate=None):
-    voice = cfg["voice"] if voice is None else voice
-    rate = cfg["rate"] if rate is None else rate
+    if voice is None:  # before the first-start setup is answered, Windows' own voice: a natural one is a download
+        voice = cfg["voice"] if cfg["setup_done"] or not is_natural(cfg["voice"]) else ""
+    if rate is None:  # Easy mode talks a little slower than the chosen speed
+        rate = max(config.RATE_RANGE[0], cfg["rate"] - 2) if cfg["easy"] else cfg["rate"]
     return speaker.say(text, voice, rate)
 
 

@@ -20,6 +20,7 @@ from . import pagetext
 from . import prompts
 from . import reminders
 from . import replies
+from . import screen
 from . import tasks
 from . import teach
 from . import uia
@@ -53,15 +54,19 @@ def say_once(text):
     mouth.speak_wait(text)
 
 
-def wait_for_go(cursor_at):
-    """Ask mode: wait for Enter (go) or Esc (stop). Auto mode: a 1.5 s window to stop it,
-    by pressing Esc or simply moving the mouse."""
-    if cfg["confirm_actions"]:
+APPROVE_FOR = 60.0  # seconds to wait for Enter before giving up: meanwhile Enter and Esc belong to Pointy
+
+
+def wait_for_go(cursor_at, confirm=True):
+    """Ask mode (`confirm`): wait for Enter (go) or Esc (stop), for up to a minute. Auto mode: a 1.5 s window
+    to stop it, by pressing Esc or simply moving the mouse."""
+    if confirm:
         bus.approved.clear()
         bus.awaiting.set()
+        t0 = time.monotonic()
         try:
             while not bus.approved.is_set():
-                if bus.cancel.is_set():
+                if bus.cancel.is_set() or time.monotonic() - t0 > APPROVE_FOR:
                     return False
                 time.sleep(0.05)
             return True
@@ -75,6 +80,18 @@ def wait_for_go(cursor_at):
             return False
         time.sleep(0.05)
     return True
+
+
+def needs_enter(act, first):
+    """True: wait for Enter. False: auto mode's short chance to stop it. None: go straight ahead.
+    Opening what the user just asked for ("open YouTube") goes straight ahead. Anything the model chose later,
+    from what's on the screen (which a web page can try to steer), waits for Enter when it could do harm, even in
+    auto mode: opening something, or typing and pressing keys in a terminal."""
+    if act["action"] == "open":
+        return None if first else True
+    if act["action"] in ("type", "key") and win32.process_name(win32.user32.GetForegroundWindow()) in pagetext.TERMINALS:
+        return True
+    return bool(cfg["confirm_actions"])
 
 
 def act_loop(task, reply, geom):
@@ -99,18 +116,22 @@ def act_loop(task, reply, geom):
         if act["action"] in prompts.POINTER_ACTIONS and rect is None:
             ending = f"I can't see where to {replies.describe(act).lower()}."
             break
-        bus.ui.put(("act_preview", (act, rect, cfg["confirm_actions"])))
+        confirm = needs_enter(act, first=not done)
+        bus.ui.put(("act_preview", (act, rect, confirm)))
         if act["say"]:
             mouth.speak(act["say"])
-        # Opening a site or app changes nothing that matters, so it doesn't wait for Enter like a click does.
-        if act["action"] != "open" and not wait_for_go(win32.cursor_pos()):
+        if confirm is not None and not wait_for_go(win32.cursor_pos(), confirm):
             ending = "Stopped."
             break
         bus.ui.put(("act_clear", None))
         time.sleep(0.15)
-        hands.perform(act, rect)
+        try:
+            hands.perform(act, rect)
+        except RuntimeError as e:  # e.g. a password box, or nothing to open: end the task properly, saying why
+            ending = str(e)
+            break
         done.append(replies.describe(act))
-        log.info("did: %s", done[-1])
+        log.info("did: %s", done[-1] if act["action"] != "type" else f"type {len(act['text'])} characters")
         time.sleep(1.5)  # let the app react before looking again
         result = run_cancellable(lambda: brain.ask_next(task, done))
         if result is None:
@@ -149,7 +170,7 @@ def run_cancellable(fn, stop=None):
     return box["ok"]
 
 
-def answer(text, region=None, extra="", read_page=True):
+def answer(text, region=None, extra="", read_page=True, may_act=True):
     """Answer a question about the screen. read_page=False when the text to work on is already given
     (selected text), so words like "summarise" don't also copy the whole page."""
     bus.ui.put(("log", ("You", text)))
@@ -166,31 +187,37 @@ def answer(text, region=None, extra="", read_page=True):
         bus.ui.put(("state", bus.rest_state()))
         return
     reply, geom = result
-    if reply.get("search") and cfg["web_search"]:
-        query = reply["search"]
-        log.info("searching the web for %r", query)
-        bus.ui.put(("state", "searching"))
-        bus.ui.put(("notice_quiet", f"Searching the web for \"{query}\"..."))
-        try:
-            found = run_cancellable(lambda: web.search_context(query))
-        except Exception as e:
-            log.exception("web search failed")
-            found = None
-            bus.ui.put(("notice_quiet", f"Web search didn't work: {e}"))
+    replies.only_what_was_asked(reply, text, may_act)  # before searching: an action rules out a web lookup
+    if reply.get("search"):
+        query, found = reply["search"], None
+        if cfg["web_search"]:
+            log.info("searching the web for %r", query)
+            bus.ui.put(("state", "searching"))
+            bus.ui.put(("notice_quiet", f"Searching the web for \"{query}\"..."))
+            try:
+                found = run_cancellable(lambda: web.search_context(query))
+            except Exception as e:
+                log.exception("web search failed")
+                bus.ui.put(("notice_quiet", f"Web search didn't work: {e}"))
         if bus.cancel.is_set():
             bus.ui.put(("state", bus.rest_state()))
             return
+        # Ask again: with the results, or (search off, failed or empty) told to answer without them, so the
+        # user never gets just "Let me look that up."
+        bus.ui.put(("state", "thinking"))
+        note = (found["note"] + "\n(You already searched; set \"search\" to \"\" now.)" if found else
+                "\n\n(A web search isn't possible right now. Answer from what you know and what's on the screen, "
+                "say if it might be out of date, and set \"search\" to \"\".)")
+        early["text"] = early["handle"] = None
+        result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra + note, reuse_page=True,
+                                                   on_say=on_say, stop=stop), stop)
+        if result is None:
+            bus.ui.put(("state", bus.rest_state()))
+            return
+        reply, geom = result
+        reply["search"] = ""
+        replies.only_what_was_asked(reply, text, may_act)
         if found:
-            bus.ui.put(("state", "thinking"))
-            note = found["note"] + "\n" + "(You already searched; set \"search\" to \"\" now.)"
-            early["text"] = early["handle"] = None
-            result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra + note, reuse_page=True,
-                                                       on_say=on_say, stop=stop), stop)
-            if result is None:
-                bus.ui.put(("state", bus.rest_state()))
-                return
-            reply, geom = result
-            reply["search"] = ""
             sources = [f"{i}. {r['title']} ({urlparse(r['url']).netloc})" for i, r in enumerate(found["results"][:3], 1)]
             bus.ui.put(("sources", sources))
     if reply.get("remember") or reply.get("forget"):
@@ -199,7 +226,6 @@ def answer(text, region=None, extra="", read_page=True):
             log.info("memory: added %s, removed %s", added, removed)
             bus.ui.put(("memory", (added, removed)))
     bus.remember_turn({"role": "user", "content": text}, {"role": "assistant", "content": replies.answer_text(reply)})
-    replies.only_what_was_asked(reply, text)
     if reply.get("watch"):
         watch(reply["watch"])
     reminders_and_clipboard(reply)
@@ -337,8 +363,8 @@ def explain_selection():
     bus.ui.put(("state", "thinking"))
     text = pagetext.read_selection()
     bus.ui.put(("state", bus.rest_state()))
-    if not text:
-        bus.ui.put(("notice", "Select some text first, then press Ctrl + Shift + Space."))
+    if not text:  # nothing selected: a box to type a question in (for quiet places, or no microphone)
+        bus.ui.put(("quick_menu", {"preview": "", "words": 0}))
         return
     selection.update(text=text, at=time.monotonic())
     bus.ui.put(("quick_menu", {"preview": " ".join(text.split())[:180], "words": len(text.split())}))
@@ -351,9 +377,10 @@ def quick(action, question=""):
         bus.ui.put(("notice", "Select the text again, then press Ctrl + Shift + Space."))
         return
     if action == "explain":
-        answer(QUICK["explain"], extra=prompts.SELECTION_NOTE.format(text=text[:8000]), read_page=False)
+        answer(QUICK["explain"], extra=prompts.SELECTION_NOTE.format(text=text[:8000]), read_page=False, may_act=False)
     elif action in QUICK or question.strip():
-        answer(QUICK.get(action) or question.strip(), extra=prompts.QUICK_NOTE.format(text=text[:8000]), read_page=False)
+        answer(QUICK.get(action) or question.strip(), extra=prompts.QUICK_NOTE.format(text=text[:8000]), read_page=False,
+               may_act=action not in QUICK)  # a canned action never acts; the user's own question may
 
 
 def worker():
@@ -386,7 +413,8 @@ def worker():
                 blocks = audio[:len(audio) // n * n].reshape(-1, n)  # 0.1 s pieces: how loud the loudest moment was
                 loudest = float(np.sqrt((blocks ** 2).mean(axis=1)).max()) if len(blocks) else 0.0
                 log.info("heard %.1fs of audio (loudest %.3f) in %.1fs (%s, %s): %r", len(audio) / ears.RATE, loudest,
-                         time.perf_counter() - t, cfg["whisper"], kind, text)
+                         time.perf_counter() - t, cfg["whisper"], kind,
+                         text if kind != "dictate" else f"<{len(text)} characters>")  # dictation can be private
                 if quiet and not is_follow_up(text):  # noise in the room after an answer: not a question
                     text = ""
                 if not text or bus.cancel.is_set():
@@ -423,9 +451,9 @@ def watch(until):
 
 
 def watch_loop(until, stop):
-    """Look at the screen every few seconds until it shows `until`, then say so.
-    ponytail: each look is a full model call; a cheap "has the screen changed?" check first would save calls."""
-    t0, misses = time.monotonic(), 0
+    """Look at the screen every few seconds until it shows `until`, then say so. The model only looks again
+    when the screen has changed, and never while a private app is in front."""
+    t0, misses, last = time.monotonic(), 0, None
     while not stop.wait(WATCH_EVERY):
         if time.monotonic() - t0 > WATCH_FOR:
             bus.ui.put(("notice", f"I stopped watching for \"{until}\" after 2 hours."))
@@ -433,8 +461,13 @@ def watch_loop(until, stop):
         if bus.paused.is_set():
             continue
         try:
-            happened, say = brain.check_watch(until)
-            misses = 0
+            b64, _ = screen.screenshot()
+            if last is not None and screen.same_screen(last, b64):
+                continue
+            happened, say = brain.check_watch(until, b64)
+            last, misses = b64, 0
+        except screen.Private:
+            continue
         except Exception as e:
             misses += 1
             log.warning("watch check failed: %s", e)

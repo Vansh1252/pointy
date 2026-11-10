@@ -20,7 +20,7 @@
   --display: "Segoe UI Variable Display", "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 13.5px/1.45 var(--ui); color: var(--text); }
+html, body { margin: 0; height: 100%; background: transparent; overflow: clip; font: 13.5px/1.45 var(--ui); color: var(--text); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--marigold); outline-offset: 2px; }
@@ -29,7 +29,10 @@ button { cursor: pointer; }
 /* ---- the island: one surface that morphs between pill and panel ---- */
 #island {
   position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
-  width: var(--pill-w, 312px); height: 40px; border-radius: 20px; overflow: hidden;
+  width: var(--pill-w, 312px); height: 40px; border-radius: 20px;
+  /* clip, not hidden: a hidden box can still be scrolled by the browser when a field inside gets focus (a select's
+     dropdown, typing, Tab into the folded Fast fields), which pushed the whole panel up with no way back */
+  overflow: clip;
   background: var(--bg);
   box-shadow: inset 0 1px 0 rgba(255, 250, 235, .07), 0 0 0 1px rgba(0, 0, 0, .35),
               0 10px 28px rgba(0, 0, 0, .38);
@@ -37,7 +40,7 @@ button { cursor: pointer; }
               transform .45s var(--morph), opacity .3s;
 }
 /* hidden until wanted: tucked up above the screen's top edge */
-.away #island { transform: translate(-50%, -64px); opacity: 0; transition: transform .32s cubic-bezier(.4, 0, 1, 1), opacity .25s .05s; }
+.away:not(.open) #island {  /* never while the panel is open */ transform: translate(-50%, -64px); opacity: 0; transition: transform .32s cubic-bezier(.4, 0, 1, 1), opacity .25s .05s; }
 .open #island {
   width: 428px; height: 672px; border-radius: 22px;
   box-shadow: inset 0 1px 0 rgba(255, 250, 235, .07), 0 0 0 1px rgba(0, 0, 0, .4), 0 22px 60px rgba(0, 0, 0, .5);
@@ -162,7 +165,7 @@ h2 { margin: 18px 0 8px; font: 600 14px var(--display); }
 .h2row { display: flex; align-items: baseline; justify-content: space-between; }
 .help { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
 .accent-text { color: var(--marigold); }
-.rows { border-radius: 14px; background: var(--raised); overflow: hidden; }
+.rows { border-radius: 14px; background: var(--raised); overflow: clip; }
 .rows .item { display: flex; align-items: baseline; gap: 12px; padding: 11px 14px; border-top: 1px solid var(--line); animation: rise .3s var(--morph) both; }
 .rows .item:first-child { border-top: 0; }
 .rows .when { flex: none; min-width: 64px; white-space: nowrap; font: 600 12.5px var(--display); color: var(--marigold); }
@@ -191,7 +194,7 @@ select option { background: var(--raised); color: var(--text); }
 .row-actions button:active { transform: scale(.97); }
 #privacy, #fast-privacy { margin: 6px 0 4px; }
 /* the Fast mode fields fold away when it's off */
-#fast-fields { display: grid; grid-template-rows: 1fr; overflow: hidden; transition: grid-template-rows .4s var(--morph), opacity .3s; }
+#fast-fields { display: grid; grid-template-rows: 1fr; overflow: clip; transition: grid-template-rows .4s var(--morph), opacity .3s; }
 #fast-fields .inner { min-height: 0; }
 #fast-fields.off { grid-template-rows: 0fr; opacity: 0; }
 .meter { height: 8px; border-radius: 99px; background: var(--field); overflow: hidden; }
@@ -215,3 +218,4 @@ input[type=range]:active::-webkit-slider-thumb { transform: scale(1.15); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
 }
+.row-actions button + button { margin-left: 8px; }

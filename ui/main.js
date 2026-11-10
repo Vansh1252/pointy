@@ -6,52 +6,79 @@ const path = require('path');
 const fs = require('fs');
 const readline = require('readline');
 
-const ROOT = path.join(__dirname, '..');
+// The engine: next to ui/ in a checkout; in the installed app, a folder with its own Python (see build_installer.py).
+const ENGINE = app.isPackaged ? path.join(process.resourcesPath, 'engine') : path.join(__dirname, '..');
 const PILL = { w: 360, h: 64 };     // the collapsed window: the pill plus room for its shadow
 const PANEL = { w: 460, h: 700 };
 let lastHello = null;
 let py, notch, tray, overlays = [], quitting = false, paused = false, fullscreen = false, expanded = false;
+let update = null;  // a new version, downloaded and ready to install: { updater, version }
 
 // Chromium stops painting a window it thinks is covered, and the full-screen overlay sits above the notch:
 // the pill could freeze halfway through an animation. The windows are always visible, so skip that check.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
-if (!app.requestSingleInstanceLock()) {  // already running: that copy opens its panel
+const primary = app.requestSingleInstanceLock();
+if (!primary) {  // already running: that copy opens its panel
   console.log('Pointy is already running, so its panel was opened. Close it from the tray (or Ctrl + C in its terminal) to restart it.');
   app.exit(0);
-}
-app.on('second-instance', () => expand());
+} else app.on('second-instance', () => expand());  // app.exit() doesn't stop this script: `primary` guards startup below
+
+// The pages are local files: nothing may navigate them away or open new windows (the notch opens links in the browser).
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-navigate', (e) => e.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+});
 
 // ---------- the engine ----------
+let restarts = [];  // when the engine was last restarted after a crash
+const alive = () => py && py.exitCode === null && py.signalCode === null && !py.killed;
+
 function startEngine() {
-  const venv = path.join(ROOT, '.venv', 'Scripts', 'python.exe');
-  const [exe, args] = fs.existsSync(venv) ? [venv, []] : ['py', ['-3']];
-  py = spawn(exe, [...args, '-u', path.join(ROOT, 'pointy.py'), '--backend'], {
-    cwd: ROOT, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
+  if (quitting) return;  // a restart was pending when Pointy quit
+  const bundled = path.join(ENGINE, 'python', 'python.exe'), venv = path.join(ENGINE, '.venv', 'Scripts', 'python.exe');
+  const [exe, args] = fs.existsSync(bundled) ? [bundled, []] : fs.existsSync(venv) ? [venv, []] : ['py', ['-3']];
+  const child = py = spawn(exe, [...args, '-u', path.join(ENGINE, 'pointy.py'), '--backend'], {
+    cwd: ENGINE, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, POINTY_UI_PID: String(process.pid), PYTHONIOENCODING: 'utf-8' },
   });
-  readline.createInterface({ input: py.stdout }).on('line', (line) => {
+  child.stdin.on('error', () => {});  // writing to an engine that just died: its 'exit' deals with that
+  child.on('error', (e) => {  // couldn't start (no Python) or couldn't be signalled
+    console.error('engine error:', e.message);
+    if (!quitting) broadcast({ t: 'engine_down', d: e.message });
+  });
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
     let m;
     try { m = JSON.parse(line); } catch { return console.log(line); }
     route(m);
   });
-  py.on('exit', (code) => {
+  child.on('exit', (code) => {
     if (quitting) return;
     console.error(`engine stopped (exit ${code})`);
-    broadcast({ t: 'engine_down', d: code });
+    route({ t: 'state', d: 'idle' });  // whatever it was doing is over: the pill mustn't stay down
+    // A crash gets up to 3 restarts in 2 minutes (the new engine says hello again); after that, say so.
+    const now = Date.now();
+    restarts = restarts.filter((t) => now - t < 120000);
+    if (restarts.length < 3) {
+      restarts.push(now);
+      setTimeout(startEngine, 1000 * 2 ** restarts.length);  // 2, 4, 8 s
+    } else broadcast({ t: 'engine_down', d: code });
   });
 }
 
 function toEngine(cmd) {
-  if (py && py.stdin.writable) py.stdin.write(JSON.stringify(cmd) + '\n');
+  if (alive() && py.stdin.writable) py.stdin.write(JSON.stringify(cmd) + '\n');
 }
 
 function broadcast(m) {
   for (const w of [...overlays, notch]) if (w && !w.isDestroyed()) w.webContents.send('msg', m);
 }
 
+// The last of these, for an overlay made later (a monitor plugged in) to catch up on.
+const REPLAY = ['state', 'glance', 'fullscreen'], latest = {};
+
 function route(m) {
-  if (m.t === 'open') return expand();
+  if (REPLAY.includes(m.t)) latest[m.t] = m;
   if (m.t === 'quick_menu') return showQuick(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
   if (m.t === 'fullscreen') fullscreen = m.d;  // stay out of the way of games and videos
@@ -62,8 +89,11 @@ function route(m) {
   if (m.t === 'unread' || m.t === 'hint') peek.lingerUntil = Date.now() + 6000;  // "Full answer ready", "Task done"
   if (m.t === 'glance') peek.follow = m.d.follow_up;
   if (m.t === 'pin') peek.pinned = m.d;  // the welcome tour shows it the whole time
-  if (m.t === 'hello') { paused = m.d.paused; lastHello = m; buildTrayMenu(); }
-  if (m.t === 'settings') lastHello = { t: 'hello', d: { ...lastHello.d, settings: m.d } };
+  if (m.t === 'hello') {
+    paused = m.d.paused; lastHello = m; buildTrayMenu(); startWithWindows(m.d.settings);
+    if (!m.d.settings.setup_done) showSetup(); else checkForUpdates();
+  }
+  if (m.t === 'settings') { lastHello = { t: 'hello', d: { ...lastHello.d, settings: m.d } }; startWithWindows(m.d); if (m.d.setup_done) checkForUpdates(); }
   broadcast(m);
 }
 
@@ -82,6 +112,7 @@ function notchWanted(now) {
 }
 
 function updateNotch(p) {
+  if (quitting || !notch || notch.isDestroyed()) return;  // closing down: the windows may already be gone
   const now = Date.now();
   const top = screen.getPrimaryDisplay().bounds;
   if (!peek.hover) {  // the mouse pushed against the top edge, in the middle
@@ -102,8 +133,50 @@ function updateNotch(p) {
     notch.webContents.send('msg', { t: 'peek', d: true });
   } else {
     notch.webContents.send('msg', { t: 'peek', d: false });
-    hideTimer = setTimeout(() => { if (!peek.shown && !expanded) notch.hide(); }, 380);  // after it slides away
+    hideTimer = setTimeout(() => { if (!peek.shown && !expanded && !notch.isDestroyed()) notch.hide(); }, 380);  // after it slides away
   }
+}
+
+// Installed copies start with Windows if the user chose that (a checkout never registers itself).
+function startWithWindows(settings) {
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!(settings.autostart && settings.setup_done) });
+}
+
+// The first start: a window asks what Pointy may download and change before it does any of it.
+let setup = null;
+function showSetup() {
+  if (setup && !setup.isDestroyed()) return setup.focus();
+  const area = screen.getPrimaryDisplay().workArea, w = 460, h = 540;
+  setup = new BrowserWindow({
+    x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h,
+    transparent: true, frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false,
+    hasShadow: false, alwaysOnTop: true, show: false, title: 'Set up Pointy', icon: path.join(__dirname, 'icon.png'),
+    webPreferences: prefs,
+  });
+  setup.loadFile(path.join(__dirname, 'setup.html'));
+  setup.once('ready-to-show', () => { setup.show(); setup.focus(); });
+  const win = setup;
+  win.on('closed', () => { if (!win.answered) quit(); });  // closed without choosing: nothing was agreed to
+}
+
+// Installed copies update themselves from the GitHub Releases: a new version downloads in the background and
+// installs when Pointy quits (or straight away from the tray). A checkout never updates itself.
+// Only once the first-start questions are answered: nothing downloads before the user has said yes to anything.
+let updatesOn = false;
+function checkForUpdates() {
+  if (!app.isPackaged || updatesOn) return;
+  updatesOn = true;
+  const { autoUpdater } = require('electron-updater');
+  autoUpdater.autoInstallOnAppQuit = false;  // quit() installs it, once the engine has stopped
+  autoUpdater.on('error', (e) => console.error('update check failed:', e.message));
+  autoUpdater.on('update-downloaded', (info) => {
+    update = { updater: autoUpdater, version: info.version };
+    buildTrayMenu();
+    route({ t: 'hint', d: `Pointy ${info.version} is ready: it installs when Pointy closes` });
+  });
+  const check = () => autoUpdater.checkForUpdates().catch(() => {});  // offline: try again later
+  check();
+  setInterval(check, 6 * 3600 * 1000);
 }
 
 // ---------- windows ----------
@@ -144,6 +217,8 @@ function makeOverlay(b) {
   overlay.webContents.on('did-finish-load', () => {
     overlay.webContents.send('msg', { t: 'displays', d: { all: displays(), mine: b } });
     if (lastHello) overlay.webContents.send('msg', lastHello);  // a monitor plugged in later still gets the settings
+    for (const k of REPLAY) if (latest[k]) overlay.webContents.send('msg', latest[k]);
+    booted('overlay');
   });
   return overlay;
 }
@@ -158,8 +233,11 @@ function makeNotch() {
   notch.setContentProtection(true);
   notch.loadFile(path.join(__dirname, 'notch.html'));
 
-  notch.on('blur', () => notch.webContents.send('msg', { t: 'blur' }));
-  notch.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  notch.on('blur', () => { if (!notch.isDestroyed()) notch.webContents.send('msg', { t: 'blur' }); });
+  notch.webContents.setWindowOpenHandler(({ url }) => {  // chat links open in the browser: web links only
+    try { if (['https:', 'http:'].includes(new URL(url).protocol)) shell.openExternal(url); } catch {}
+    return { action: 'deny' };
+  });
 }
 
 // The quick-actions menu: a small window by the mouse when text is selected and Ctrl + Shift + Space pressed.
@@ -176,7 +254,8 @@ function showQuick(data) {
     quick.setAlwaysOnTop(true, 'pop-up-menu');
     quick.setContentProtection(true);
     quick.loadFile(path.join(__dirname, 'quick.html'));
-    quick.on('blur', () => quick.hide());  // clicking anywhere else closes it
+    const win = quick;
+    win.on('blur', () => { if (!win.isDestroyed()) win.hide(); });  // clicking anywhere else closes it
   }
   const p = screen.getCursorScreenPoint(), area = screen.getDisplayNearestPoint(p).workArea;
   const clampTo = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -193,12 +272,28 @@ function showQuick(data) {
 }
 
 function expand() {
-  if (!notch) return;
+  if (!notch || notch.isDestroyed()) return;
   notch.webContents.send('msg', { t: 'expand' });
 }
 
-ipcMain.on('cmd', (_e, cmd) => toEngine(cmd));
-ipcMain.on('ui', (_e, what) => {
+// Each page may only ask for what it needs (the overlays: nothing); the notch is the full UI.
+const owns = (w, wc) => w && !w.isDestroyed() && w.webContents === wc;
+function pageOf(e) {
+  if (owns(notch, e.sender)) return 'notch';
+  if (owns(quick, e.sender)) return 'quick';
+  if (owns(setup, e.sender)) return 'setup';
+  return null;
+}
+const CMDS = { quick: ['quick', 'ask'], setup: ['setup'] };
+const UIS = { notch: ['open', 'closed', 'quit'], quick: ['quick_close'], setup: ['setup_done', 'quit'] };
+
+ipcMain.on('cmd', (e, cmd) => {
+  if (!cmd || typeof cmd !== 'object' || typeof cmd.cmd !== 'string') return;
+  const page = pageOf(e);
+  if (page === 'notch' || (CMDS[page] || []).includes(cmd.cmd)) toEngine(cmd);
+});
+ipcMain.on('ui', (e, what) => {
+  if (!(UIS[pageOf(e)] || []).includes(what)) return;
   if (what === 'open') {          // grow the window first; the page then morphs the pill into the panel
     expanded = true;
     notch.setBounds(topCentre(PANEL));
@@ -209,6 +304,8 @@ ipcMain.on('ui', (_e, what) => {
     expanded = false;
     notch.setBounds(topCentre(PILL));
     notch.webContents.invalidate();
+  } else if (what === 'setup_done') {
+    if (setup && !setup.isDestroyed()) { setup.answered = true; setup.close(); }
   } else if (what === 'quick_close') {
     if (quick && !quick.isDestroyed()) quick.hide();
   } else if (what === 'quit') {
@@ -223,22 +320,45 @@ function buildTrayMenu() {
     { label: 'Open Pointy', click: expand },
     { label: 'Pause listening', type: 'checkbox', checked: paused, click: () => toEngine({ cmd: 'pause' }) },
     { label: 'Show the intro', click: () => toEngine({ cmd: 'intro' }) },
+    ...(update ? [{ label: `Restart to update to ${update.version}`, click: () => quit(true) }] : []),
     { type: 'separator' },
-    { label: 'Quit', click: quit },
+    { label: 'Quit', click: () => quit() },
   ]));
 }
 
-function quit() {
+function quit(restart = false) {
   if (quitting) return;
   quitting = true;
-  toEngine({ cmd: 'quit' });
-  const done = () => app.exit(0);
-  if (!py || py.exitCode !== null) return done();
+  const running = alive();
+  if (running) toEngine({ cmd: 'quit' });
+  // With an update downloaded, its installer runs silently once the engine has let go of its files.
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    if (tray && !tray.isDestroyed()) tray.destroy();  // else a ghost icon stays in the tray until hovered
+    setTimeout(() => app.exit(0), 3000);  // the installer didn't take over: quit anyway
+    try {
+      if (update) update.updater.quitAndInstall(true, restart); else app.exit(0);
+    } catch (e) {
+      console.error('update install failed:', e.message);
+      app.exit(0);
+    }
+  };
+  if (!running) return done();
   py.once('exit', done);
   setTimeout(() => { try { py.kill(); } catch {} done(); }, 2000);
 }
 
-app.whenReady().then(() => {
+// Start the engine once the notch and an overlay listen (overlays may be remade by display changes before loading).
+const boot = { notch: false, overlay: false };
+function booted(page) {
+  if (boot[page]) return;
+  boot[page] = true;
+  if (boot.notch && boot.overlay) startEngine();
+}
+
+if (primary) app.whenReady().then(() => {
   makeOverlays();
   makeNotch();
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, makeOverlays);
@@ -249,18 +369,16 @@ app.whenReady().then(() => {
   // The buddy follows the mouse: the overlay can't see it (it ignores the mouse), so feed it the position.
   let last = '';
   setInterval(() => {
+    if (quitting) return;
     const p = screen.getCursorScreenPoint();
     updateNotch(p);
     const key = p.x + ',' + p.y;
     if (key === last) return;
     last = key;
-    for (const w of overlays) if (!w.isDestroyed()) w.webContents.send('cursor', p);
-  }, 8);
-  let loaded = 0;
-  const ready = () => { if (++loaded === 2) startEngine(); };  // both pages listen before the engine talks
-  overlays[0].webContents.once('did-finish-load', ready);
-  notch.webContents.once('did-finish-load', ready);
+    for (const w of overlays) if (!w.isDestroyed()) w.webContents.send('cursor', p);  // all of them: the buddy flies between screens
+  }, 16);
+  notch.webContents.once('did-finish-load', () => booted('notch'));
 });
 
-process.on('SIGINT', quit);  // Ctrl+C in the terminal
+if (primary) process.on('SIGINT', () => quit());  // Ctrl+C in the terminal
 app.on('window-all-closed', () => {});

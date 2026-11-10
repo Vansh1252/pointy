@@ -138,3 +138,47 @@ def is_fullscreen(rect, monitor, style):
     covers = rect[0] <= monitor[0] and rect[1] <= monitor[1] and rect[2] >= monitor[2] and rect[3] >= monitor[3]
     framed = bool(style & 0x00C00000) or bool(style & 0x00040000)  # WS_CAPTION, WS_THICKFRAME
     return covers and not framed
+
+
+_EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+_sig(user32.IsWindowVisible, wt.BOOL, [wt.HWND])
+_sig(user32.IsIconic, wt.BOOL, [wt.HWND])
+
+
+def _cloaked(hwnd):
+    """Hidden by Windows itself (another virtual desktop, a suspended Store app) although marked visible."""
+    val = ctypes.c_int(0)
+    try:
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 14, ctypes.byref(val), ctypes.sizeof(val))
+    except OSError:
+        return False
+    return bool(val.value)
+
+
+def windows_on(area):
+    """Process names of the windows that can be seen on `area` (left, top, right, bottom, desktop px):
+    visible, not minimised, not cloaked, overlapping it. Pointy's own windows are left out."""
+    names = set()
+
+    def visit(hwnd, _):
+        r = _RECT()
+        if (user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd) and not _cloaked(hwnd)
+                and window_pid(hwnd) not in OWN_PIDS and user32.GetWindowRect(hwnd, ctypes.byref(r))
+                and r.right > area[0] and r.left < area[2] and r.bottom > area[1] and r.top < area[3]
+                and r.right - r.left > 1 and r.bottom - r.top > 1):
+            names.add(process_name(hwnd))
+        return True
+
+    user32.EnumWindows(_EnumProc(visit), 0)
+    names.discard("")
+    return names
+
+
+_sig(user32.IsClipboardFormatAvailable, wt.BOOL, [wt.UINT])
+_sig(user32.CountClipboardFormats, ctypes.c_int)
+
+
+def clipboard_holds_other():
+    """The clipboard has something that isn't text (an image, files): restoring only text would lose it.
+    ponytail: text copied with formatting (HTML, RTF) still comes back as plain text."""
+    return user32.CountClipboardFormats() > 0 and not user32.IsClipboardFormatAvailable(CF_UNICODETEXT)

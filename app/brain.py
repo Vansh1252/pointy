@@ -18,7 +18,7 @@ from .config import cfg
 
 log = logging.getLogger("pointy")
 last_page = [None]  # the page text read for this question, reused by the follow-up after a search
-FOLLOW_UP_SECS = 300  # a question on an unchanged screen within this time continues the last request
+CONTINUE_FOR = 300  # a question on an unchanged screen within this time continues the last request
 last_turn = {}        # the last request's messages, answer and screenshot, so a follow-up can continue it
 _warm = {"at": 0.0, "busy": False}
 
@@ -54,14 +54,15 @@ def system_prompt():
     """The instructions, the user's remembered facts, and what Pointy is watching for (if anything)."""
     until = bus.watching["until"]
     return (prompts.SYSTEM + memory.memory_prompt() + reminders.prompt_note()
-            + (prompts.WATCHING_NOTE.format(until=until) if until else ""))
+            + (prompts.WATCHING_NOTE.format(until=until) if until else "")
+            + (prompts.EASY_NOTE if cfg["easy"] else ""))
 
 
 def follow_up(question, past, image, plain):
     """The last request's messages if this question continues it: same screen, soon after, nothing in between.
     Sending them again unchanged lets the server reuse its cache of the screenshot instead of reading it again."""
     t = last_turn
-    if not (plain and t and time.monotonic() - t["at"] < FOLLOW_UP_SECS and len(t["msgs"]) < 14):
+    if not (plain and t and time.monotonic() - t["at"] < CONTINUE_FOR and len(t["msgs"]) < 14):
         return None
     if len(past) < 2 or past[-2]["content"] != t["question"]:  # history was cleared, or a task note came in
         return None
@@ -167,9 +168,8 @@ def ask_next(task, done, system=prompts.NEXT_SYSTEM):
     return act, geom
 
 
-def check_watch(until):
-    """Has the watched-for thing happened on screen? (happened, sentence to say)."""
-    b64, _ = screen.screenshot()
+def check_watch(until, b64):
+    """Has the watched-for thing happened on this screenshot? (happened, sentence to say)."""
     raw = llm.chat({
         "model": settings()["model"],
         "messages": [{"role": "system", "content": prompts.WATCH_SYSTEM.format(until=until)}, {"role": "user", "content": [

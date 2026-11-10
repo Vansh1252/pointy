@@ -8,6 +8,7 @@ import numpy as np
 
 from . import style
 from . import win32
+from .config import cfg
 MAX_EDGE = 1280  # screenshot long edge sent to the model
 
 
@@ -21,10 +22,37 @@ def monitor_at(monitors, x, y):
                 None) or primary_monitor(monitors)
 
 
+class Private(RuntimeError):
+    """A private app is in front, so no screenshot was taken. The message is shown to the user as it is."""
+
+
+def app_key(name):
+    return name.strip().lower().removesuffix(".exe")
+
+
+def is_private(process):
+    """Whether a program (e.g. "Bitwarden.exe") is on the user's private list."""
+    key = app_key(process or "")
+    return bool(key) and key in {app_key(n) for n in cfg["private_apps"].split(",") if n.strip()}
+
+
+def private_app(area=None):
+    """A private-list app that can be seen on `area` (a monitor, desktop px), or is in front; else "".
+    Not just the window in front: Pointy's own menus take the front while it looks at what's behind them."""
+    names = win32.windows_on(area) if area else set()
+    names.add(win32.process_name(win32.user32.GetForegroundWindow()))
+    return next((app_key(n) for n in sorted(names) if is_private(n)), "")
+
+
 def grab_screen():
-    """Full-resolution image of the monitor with the mouse + its (left, top, width, height) in desktop pixels."""
+    """Full-resolution image of the monitor with the mouse + its (left, top, width, height) in desktop pixels.
+    Every screenshot comes through here, so a private app in front stops all of them."""
     with mss.MSS() as s:
         mon = monitor_at(s.monitors, *win32.cursor_pos())
+        app = private_app((mon["left"], mon["top"], mon["left"] + mon["width"], mon["top"] + mon["height"]))
+        if app:
+            raise Private(f"{app.title()} is open on this screen and it's on your private list, so I didn't "
+                          "look. Minimise it or move it to another screen, then ask again.")
         shot = s.grab(mon)
     img = Image.frombytes("RGB", shot.size, shot.rgb)
     return img, (mon["left"], mon["top"], img.width, img.height)

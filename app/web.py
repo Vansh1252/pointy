@@ -3,8 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlencode, urlparse
+import ipaddress
 import logging
 import re
+import socket
 import urllib.error
 import urllib.request
 log = logging.getLogger("pointy")
@@ -12,9 +14,36 @@ SEARCH_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML
 PAGE_TEXT_CHARS = 3000  # per fetched result page
 
 
+def is_public(url):
+    """Only http(s) addresses on the public internet: never this PC, the local network or other private ranges.
+    A page Pointy reads can ask it to fetch a link, so a link to the user's router or a local server is refused.
+    ponytail: the name is looked up again when connecting (DNS rebinding); pin the checked IP if that matters."""
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return False
+    try:
+        addresses = {info[4][0].split("%")[0] for info in socket.getaddrinfo(p.hostname, p.port or None)}
+    except (OSError, UnicodeError, ValueError):
+        return False
+    return bool(addresses) and all(ipaddress.ip_address(a).is_global for a in addresses)
+
+
+class _PublicRedirects(urllib.request.HTTPRedirectHandler):
+    """A public page can't redirect to a private address either."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_public(newurl):
+            raise urllib.error.URLError(f"refused a redirect to a private address: {urlparse(newurl).hostname}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_PublicRedirects)
+
+
 def _get(url, timeout=8):
+    if not is_public(url):
+        raise urllib.error.URLError(f"refused a private or non-web address: {urlparse(url).hostname or url[:60]}")
     req = urllib.request.Request(url, headers={"User-Agent": SEARCH_UA, "Accept-Language": "en"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _opener.open(req, timeout=timeout) as r:
         if "html" not in (r.headers.get("Content-Type") or "text/html"):
             return ""  # a PDF, image or download: nothing to read here
         return r.read(1_500_000).decode(r.headers.get_content_charset() or "utf-8", "replace")

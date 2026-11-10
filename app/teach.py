@@ -63,7 +63,12 @@ def wait_for_user(step, before, events, changed=None, timeout=WAIT_FOR, on_miss=
     Done means: they clicked the thing; or, for typing, keys and scrolling, they did it and then paused;
     or they did something some other way and the screen changed. A click elsewhere that changes nothing
     gets one gentle hint (on_miss)."""
-    changed = changed or (lambda: not screen.same_screen(before, screen.screenshot()[0]))
+    def screen_changed():
+        try:
+            return not screen.same_screen(before, screen.screenshot()[0])
+        except screen.Private:  # they switched to a private app: no looking, so no change seen
+            return False
+    changed = changed or screen_changed
     t0, last_input, stray, hinted, checked = time.monotonic(), None, False, False, 0.0
     pad = 14 * style.DPI
     while True:

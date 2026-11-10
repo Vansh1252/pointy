@@ -37,9 +37,10 @@ from . import win32
 from .config import cfg
 
 log = logging.getLogger("pointy")
-EXPLAIN_KEY = "Ctrl + Shift + Space"
+EXPLAIN_KEY = config.EXPLAIN_KEY
 _out, _out_lock = None, threading.Lock()
 links = {}           # chat link id -> (what clicking it does, group)
+meter = {"on": False}  # the Settings mic meter is showing: send the input level even when not recording
 last_said = [""]     # the bubble's text, so an answer that repeats its early line doesn't pop up twice
 
 
@@ -255,7 +256,8 @@ def handle(kind, data):
     elif kind == "act_preview":
         act, rect, confirm = data
         send("clear", "ink")
-        hint = "Press Enter to do this, Esc to stop" if confirm else "Doing this now. Esc or a mouse move stops me"
+        hint = ("Press Enter to do this, Esc to stop" if confirm else "Doing this now" if confirm is None
+                else "Doing this now. Esc or a mouse move stops me")
         mark_and_say(act["say"] or replies.describe(act) + ".", hint, "box" if act["action"] == "type" else "circle", rect)
         send("state", "acting")
         chat("dim", f"Next: {replies.describe(act)}")
@@ -351,7 +353,10 @@ def save_settings(form):
     except Exception as e:
         log.exception("couldn't store API key")
         return send("note", f"Couldn't store the API key: {e}")
+    speech_on = d["speech"] and not cfg["speech"]
     cfg.update(d)
+    if speech_on:  # just turned on: download and load the speech models now, not on the first question
+        threading.Thread(target=ears.whisper, daemon=True, name="warmup").start()
     try:
         config.save_config()
     except OSError as e:
@@ -359,6 +364,35 @@ def save_settings(form):
         return send("note", f"Couldn't save settings: {e}")
     send("settings", settings_form())
     send("note", "Saved.")
+
+
+def finish_setup(msg):
+    """The first-start questions are answered: save them, then load (and download) only what was agreed to."""
+    cfg.update(speech=bool(msg.get("speech")), autostart=bool(msg.get("autostart")), setup_done=True)
+    if not msg.get("natural_voice") and mouth.is_natural(cfg["voice"]):  # Windows' own voice: nothing to download
+        cfg["voice"] = next(iter(mouth.installed_voices()), "")
+    if not msg.get("tour"):
+        cfg["intro_done"] = True
+    try:
+        config.save_config()
+    except OSError:
+        log.exception("couldn't save settings")
+    send("settings", settings_form())
+    log.info("setup: speech %s, voice %r, start with Windows %s, tour %s",
+             cfg["speech"], cfg["voice"], cfg["autostart"], not cfg["intro_done"])
+    warm_up()
+    if not cfg["intro_done"]:
+        threading.Timer(1.0, intro.start).start()
+
+
+def warm_up():
+    """Load what can be loaded ahead of time, so the first question is quick. Only after the first-start setup,
+    so nothing is downloaded before the user has agreed to it."""
+    jobs = [(mouth.speaker.warm_up, "speech-warmup"), (hands.start_apps, "apps-warmup")]  # so "open" is instant
+    if cfg["speech"]:
+        jobs += [(ears.whisper, "warmup"), (ears.preview_model, "preview-warmup")]
+    for target, name in jobs:
+        threading.Thread(target=target, daemon=True, name=name).start()
 
 
 def toggle_pause():
@@ -423,6 +457,10 @@ def command(msg):
             action()
     elif c == "pause":
         toggle_pause()
+    elif c == "meter":  # the Settings tab with the mic meter opened or closed
+        meter["on"] = bool(msg.get("on"))
+    elif c == "setup":  # the first-start window's answers
+        finish_setup(msg)
     elif c == "intro":  # "Show the intro" in the tray or Settings
         intro.start()
     elif c == "quit":
@@ -448,6 +486,17 @@ def hello():
 
 
 # ---------- the loop ----------
+def watch_mic():
+    """Every few seconds: is the microphone still there (or one plugged in)? On its own thread, because a rescan
+    re-opens the audio system and must not hold up the windows."""
+    while True:
+        time.sleep(3)
+        try:
+            ears.mic.ensure(can_rescan=not mouth.speaker.busy)  # a rescan would cut off speech
+        except Exception:
+            log.exception("microphone check failed")
+
+
 def glance():
     """What the pill shows when idle: a watch, or the next reminder within 12 hours."""
     upcoming = sorted(reminders.load(), key=lambda r: r["due"])
@@ -458,7 +507,7 @@ def glance():
 
 
 def run():
-    last = {"level": None, "glance": None, "full": None, "slow": 0.0, "mic": 0.0}
+    last = {"level": None, "glance": None, "full": None, "slow": 0.0}
     while True:
         try:
             kind, data = bus.ui.get(timeout=1 / 60)
@@ -478,7 +527,10 @@ def run():
             s = hotkeys.stroke
             if not s or abs(p[0] - s[-1][0]) + abs(p[1] - s[-1][1]) > 3:
                 s.append(p)
-        level = (round(ears.mic.level, 2), round(ears.mic.input_level, 2))
+        # The level only matters while recording (the halo) or with the Settings meter showing; otherwise one
+        # zero, then nothing, instead of up to 60 messages a second to every window.
+        live = ears.mic.recording.is_set() or meter["on"]
+        level = (round(ears.mic.level, 2), round(ears.mic.input_level, 2)) if live else (0.0, 0.0)
         if level != last["level"]:
             last["level"] = level
             send("level", level)
@@ -493,9 +545,6 @@ def run():
             if g != last["glance"]:
                 last["glance"] = g
                 send("glance", g)
-        if now - last["mic"] > 3:
-            last["mic"] = now
-            ears.mic.ensure(can_rescan=not mouth.speaker.busy)  # a rescan would cut off speech
 
 
 def main():
@@ -514,13 +563,13 @@ def main():
                                  win32_event_filter=lambda msg, data: hotkeys.key_filter(listener, msg, data))
     listener.start()
     conversation.start_worker()
-    for target, name in ((reminders.loop, "reminders"), (hotkeys.wake_word, "wake-word"), (ears.whisper, "warmup"),
-                         (ears.preview_model, "preview-warmup"), (mouth.speaker.warm_up, "speech-warmup"),
-                         (hands.start_apps, "apps-warmup")):  # so "open" is instant
+    for target, name in ((reminders.loop, "reminders"), (hotkeys.wake_word, "wake-word"), (watch_mic, "mic")):
         threading.Thread(target=target, daemon=True, name=name).start()
     brain.prewarm(force=True)
-    if not cfg["intro_done"]:  # first start: the welcome tour, once the windows have settled
-        threading.Timer(2.5, intro.start).start()
+    if cfg["setup_done"]:  # otherwise the first-start window asks first, and finish_setup() carries on
+        warm_up()
+        if not cfg["intro_done"]:  # the welcome tour, once the windows have settled
+            threading.Timer(2.5, intro.start).start()
     try:
         run()
     finally:

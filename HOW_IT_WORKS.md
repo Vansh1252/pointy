@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 83 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 99 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -17,6 +17,8 @@ Pointy is two processes:
 - **The engine** is the Python package `app/`: voice, hotkeys, screenshots, the model and everything Pointy does. Electron starts it (`pointy.py --backend`) and talks to it over its stdin and stdout, one JSON message per line. When the windows close, the engine sees its stdin end and quits.
 
 `pointy.py` without `--backend` just starts Electron, so the usual command still works.
+
+**The installer** (`build_installer.py`): the embeddable Python from python.org with every package from `requirements.txt` installed into it, plus `app/` and `pointy.py`, goes into `build/engine/`. electron-builder (settings in `ui/package.json` under `"build"`) packs `ui/` and that engine (as `resources/engine`) into a per-user NSIS installer in `ui/dist/`. `main.js` finds the engine's own `python.exe` when it's packaged, and registers Pointy to start with Windows unless the `autostart` setting is off. `--app-only` rebuilds the installer without redownloading Python and the packages.
 
 Pointy needs a vision model behind an OpenAI-style API, either local (Ollama, LM Studio, llama.cpp, vLLM) or online (OpenAI, OpenRouter, Groq, Gemini). In practice that means a GPU machine or a Mac: a laptop CPU is too slow (see "Known limits").
 
@@ -38,7 +40,7 @@ Each module has one job. The groups below follow the path a question takes.
 
 | Module | Job |
 |---|---|
-| `screen.py` | Screenshots of the monitor the mouse is on (`monitor_at`), turning a mouse loop into a "circled" area, and `same_screen` (has anything really changed?). |
+| `screen.py` | Screenshots of the monitor the mouse is on (`monitor_at`), turning a mouse loop into a "circled" area, `same_screen` (has anything really changed?), and the private-app guard: `grab_screen` raises `Private` when an app on the user's list can be seen on the monitor being captured (`win32.windows_on`: every visible, un-minimised window there, not only the one in front, since Pointy's own menus take the front), so no screenshot is ever taken of it. `pagetext` refuses to copy a selection or a page from those apps too. |
 | `pagetext.py` | Reads the full text of the window you're in (select all, copy, then your clipboard is put back). Only in allowlisted apps. |
 | `web.py` | Keyless web search (DuckDuckGo's HTML page) and readable text from web pages. |
 | `prompts.py` | What the model is told, and the JSON shapes it must answer in. Text only, no logic. |
@@ -168,7 +170,10 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
   - **Ask mode** (the default): **Enter** does the action, **Esc** stops. While Pointy is waiting, `hotkeys.key_filter` keeps those two keys from reaching your app.
   - **Auto mode:** the action runs after 1.5 s, unless you press Esc or move the mouse.
 - After each action, Pointy takes a new screenshot and `brain.ask_next` chooses the next action.
-- **Limits:** at most 12 actions per task; it stops if the model repeats the action it just did; it never types passwords or payment details.
+- **Limits:** at most 12 actions per task; it stops if the model repeats the action it just did.
+- **Only when asked:** `replies.only_what_was_asked` drops an action unless the user's own words ask for one (`ACT_WORDS`), and drops memories unless they talk about remembering (`MEMORY_WORDS`). Text on the screen can't start Pointy acting.
+- **Risky steps wait for Enter even in auto mode** (`conversation.needs_enter`): an `open` the model chose after the first step, and typing or keys while a terminal is in front. `hands.find_app` never opens shells, terminals or system tools (`BLOCKED_APPS`). The Enter/Esc wait gives up after a minute (`APPROVE_FOR`), so Enter is never held hostage.
+- **No typing into password boxes:** `hands.perform` asks UI Automation whether the focused control is a password field (`uia.focused_is_password`) and refuses.
 
 **Dictation** (`hotkeys`, `ears`, `hands.type_text`)
 - Hold Ctrl + Alt, speak, and let go. Pointy transcribes what you said and pastes it into the app you're in with Ctrl + V, then puts your clipboard back.
@@ -182,7 +187,8 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 **Web search** (`web.py`, then the second pass in `conversation.answer`)
 - Pointy searches DuckDuckGo's HTML page (no key needed), fetches the top 2 results, and asks the model again with the text.
-- Only the search words leave your PC.
+- The screenshot never goes to the search. DuckDuckGo gets the search words, and the top two result pages are fetched from this PC.
+- Every fetch (search, result pages, background tasks) goes through `web.is_public`: only http(s) addresses that resolve to public internet IPs, checked again on every redirect, so a page can't point Pointy at the router or a local server.
 
 **Hearing what you say** (`ears.py`)
 - Whisper is given a list of Pointy's own words (`HOTWORDS`), so "draw", "circle", "diagram" and the rest are less likely to be misheard.
@@ -274,7 +280,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 83 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 99 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,

@@ -35,15 +35,15 @@
     </header>
     <nav id="tabs" role="tablist">
       <span class="thumb"></span>
-      <button type="button" data-tab="chat" class="on">Chat</button>
-      <button type="button" data-tab="memory">Memory &amp; reminders</button>
-      <button type="button" data-tab="settings">Settings</button>
+      <button type="button" role="tab" aria-selected="true" data-tab="chat" class="on">Chat</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="memory">Memory &amp; reminders</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="settings">Settings</button>
     </nav>
 
     <div id="pages">
       <section id="chat" class="page on">
         <label id="search"><svg><use href="#i-search"/></svg><input type="search" placeholder="Search your conversations" spellcheck="false"><span id="found"></span></label>
-        <div id="log">
+        <div id="log" aria-live="polite">
           <div id="welcome">
             <p class="lead">Ask about anything on your screen.</p>
             <ul class="keys">
@@ -110,6 +110,7 @@
             <label class="row"><span>Dictate (hold)</span><select name="dictate_hotkey"></select></label>
             <label class="row"><span>Speech model</span><select name="whisper"></select></label>
             <div class="row"><span>Microphone</span><div class="meter"><i id="meter"></i></div></div>
+            <label class="toggle"><input type="checkbox" name="speech"><i></i><span>Talk to Pointy with your voice <em>(downloads the speech models once, about 540 MB)</em></span></label>
             <label class="toggle"><input type="checkbox" name="follow_up"><i></i><span>After an answer, keep listening for a few seconds so you can just ask a follow-up</span></label>
             <label class="toggle"><input type="checkbox" name="wake_word"><i></i><span>Start when I say "Hey Pointy" <em>(listens on this PC only)</em></span></label>
           </div>
@@ -123,10 +124,17 @@
 
           <h2>Behaviour</h2>
           <div class="group">
+            <label class="toggle"><input type="checkbox" name="easy"><i></i><span>Easy mode: bigger text, a slower voice and simpler words</span></label>
             <label class="toggle"><input type="checkbox" name="buddy"><i></i><span>Show the buddy arrow all the time</span></label>
             <label class="toggle"><input type="checkbox" name="confirm_actions"><i></i><span>Ask before each action when Pointy works for you</span></label>
-            <label class="toggle"><input type="checkbox" name="web_search"><i></i><span>Search the web when an answer needs it <em>(only the search words leave this PC)</em></span></label>
-            <div class="row-actions"><button id="intro" type="button">Show the intro again</button></div>
+            <label class="toggle"><input type="checkbox" name="web_search"><i></i><span>Search the web when an answer needs it <em>(DuckDuckGo gets the search words, never your screen)</em></span></label>
+            <label class="toggle"><input type="checkbox" name="autostart"><i></i><span>Start Pointy when Windows starts <em>(the installed app)</em></span></label>
+            <div class="row-actions"><button id="intro" type="button">Show the intro again</button><button id="quit" type="button">Quit Pointy</button></div>
+          </div>
+          <h2>Privacy</h2>
+          <div class="group">
+            <label class="row"><span>Private apps</span><input name="private_apps" spellcheck="false" placeholder="e.g. Bitwarden, KeePass"></label>
+            <p class="help">Pointy never looks at your screen while one of these apps is open on it (minimise it, and Pointy can look again), and never copies text from them. Use the program's name, separated by commas. To stop it listening altogether, use Pause listening in the tray menu.</p>
           </div>
           <datalist id="models"></datalist>
           <datalist id="fast-models"></datalist>

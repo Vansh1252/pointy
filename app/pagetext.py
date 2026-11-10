@@ -4,6 +4,7 @@ import time
 
 from pynput import keyboard
 
+from . import screen
 from . import win32
 
 log = logging.getLogger("pointy")
@@ -38,6 +39,9 @@ def read_page():
     if not hwnd or not win32.user32.IsWindow(hwnd):
         return None
     app = win32.process_name(hwnd)
+    if screen.is_private(app):
+        log.info("not reading the page: %s is on the private list", app)
+        return None
     if app not in COPY_APPS:
         log.info("not reading the page: %s isn't on the copy allowlist", app or "unknown app")
         return None
@@ -91,6 +95,9 @@ def read_selection():
     if not hwnd or win32.window_pid(hwnd) in win32.OWN_PIDS:
         return None
     app = win32.process_name(hwnd) or ""
+    if screen.is_private(app):  # a password manager's selection never gets copied
+        log.info("not copying the selection: %s is on the private list", app)
+        return None
     text = _copy(shift=app in TERMINALS)
     text = (text or "").strip()
     log.info("copied the selection from %s: %d chars", app or "unknown app", len(text))

@@ -29,7 +29,7 @@ function screenAt(x, y) {  // the monitor a point is on (the nearest one if it's
   return (screens.all.length ? screens.all : [screens.mine]).reduce((a, b) => (d(b) < d(a) ? b : a));
 }
 let cursor = { x: screenX + innerWidth / 2, y: screenY + innerHeight / 2 };
-P.onCursor((p) => { cursor = { x: p.x, y: p.y }; });
+P.onCursor((p) => { cursor = { x: p.x, y: p.y }; wake(); });
 const B = { x: cursor.x + OFFSET.x, y: cursor.y + OFFSET.y, vx: 0, vy: 0, angle: REST_ANGLE,
   flight: null, target: null, level: 0, bars: new Array(20).fill(0) };
 const buddyEl = $('#buddy'), arrowG = $('#arrow'), arrowPoly = $('#arrow polygon'), halo = $('#halo');
@@ -435,10 +435,12 @@ function setState(s) {
 
 P.on((m) => {
   const d = m.d;
+  wake();
   switch (m.t) {
     case 'hello': case 'settings': {
       const st = m.t === 'hello' ? d.settings : d;
       S.showIdle = st.buddy; S.rate = st.rate;
+      document.body.classList.toggle('easy', !!st.easy);  // Easy mode: a bigger bubble
       break;
     }
     case 'state': setState(d); break;
@@ -470,7 +472,19 @@ P.on((m) => {
 });
 
 // ---------- the frame loop ----------
-let last = now();
+// It sleeps once nothing here moves: the buddy has caught up with the mouse and is hidden or on another
+// monitor (the idle buddy breathes, so on its own screen it keeps going), with no bubble, marks or drawings.
+// Any message or mouse move wakes it.
+let last = now(), running = false;
+function wake() { if (!running) { running = true; last = now(); requestAnimationFrame(frame); } }
+function still() {
+  if (B.flight || bubble || marks.length || inkFade || canvases.sketch.pieces.length || canvases.doodle.pieces.length) return false;
+  if (['listening', 'dictating', 'thinking'].includes(S.state) || B.level > 0.01) return false;
+  const h = home(), m = screens.mine, pad = 160;  // the buddy is drawn within ~70 px of its tip
+  if (Math.hypot(h.x - B.x, h.y - B.y) > 0.5 || Math.hypot(B.vx, B.vy) > 1) return false;  // still catching up
+  const away = B.x < m.x - pad || B.x > m.x + m.width + pad || B.y < m.y - pad || B.y > m.y + m.height + pad;
+  return away || buddyEl.classList.contains('hidden');
+}
 function frame() {
   const t = now(), dt = Math.min(1 / 30, t - last);
   last = t;
@@ -487,6 +501,6 @@ function frame() {
   } catch (e) {
     console.error(e);
   }
-  requestAnimationFrame(frame);
+  if (still()) running = false; else requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+wake();

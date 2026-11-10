@@ -16,7 +16,7 @@ from . import win32
 from .config import cfg
 
 log = logging.getLogger("pointy")
-EXPLAIN_KEY = "Ctrl + Shift + Space"
+EXPLAIN_KEY = config.EXPLAIN_KEY
 TRY_FOR = 40.0  # seconds to wait for the user to try asking
 _running = {"stop": None}
 
@@ -100,15 +100,17 @@ def run(stop, check=reachable, ask=wait_for_question):
             ("Up here is my home. Click it any time to chat with me, see what I remember, or change my settings.",
              {"mark": "circle", "rect": pill}),
         ]
-        if ok and ears.mic.ok:
+        if ok and ears.mic.ok and cfg["speech"]:
             steps.append(("try", {}))
         elif ok:
-            steps.append(("I can't find a microphone, but you can still type to me: click the bar at the top "
-                          "and use the Chat tab.", {}))
+            steps.append(((("I can't find a microphone, but you" if cfg["speech"] else "You")
+                           + f" can type to me: press {EXPLAIN_KEY} with nothing selected, and a box opens to type "
+                           "your question."), {}))
         steps += [
             ("While you hold the keys, circle anything with your mouse, and I'll answer about just that bit.",
              {"mark": "circle", "rect": example}),
-            (f"Select any text and press {EXPLAIN_KEY} to explain, summarise, translate or rewrite it. "
+            (f"Select any text and press {EXPLAIN_KEY} to explain, summarise, translate or rewrite it, "
+             "or press it with nothing selected to type a question. "
              f"And hold {dictate_key} to type anywhere with your voice.", {}),
             ("Ask me how to do something and I'll show you one step at a time, while you do it. "
              "Press Esc whenever you want me to stop." + (" Have fun!" if ok else ""), {}),

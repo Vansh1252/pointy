@@ -12,7 +12,7 @@
   --ui: "Segoe UI Variable Text", "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 13.5px/1.4 var(--ui); color: var(--text); }
+html, body { margin: 0; height: 100%; background: transparent; overflow: clip; font: 13.5px/1.4 var(--ui); color: var(--text); }
 button, input { font: inherit; color: inherit; }
 
 #menu {
@@ -51,5 +51,9 @@ kbd {
   background: var(--field); box-shadow: 0 0 0 1px var(--line); transition: box-shadow .15s;
 }
 #question:focus { box-shadow: 0 0 0 1.5px var(--marigold); }
+#menu.asking { padding: 6px; }
+#menu.asking #preview, #menu.asking #items { display: none; }
+#menu.asking #ask { margin: 0; }
+#menu.asking #question { height: 40px; font-size: 14.5px; }
 #question::placeholder { color: var(--faint); }
 @media (prefers-reduced-motion: reduce) { *, *::before { transition-duration: 0s !important; animation-duration: 0s !important; } }

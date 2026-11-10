@@ -13,6 +13,7 @@ from pynput import keyboard
 import keyring
 log = logging.getLogger("pointy")
 APP = "Pointy"
+EXPLAIN_KEY = "Ctrl + Shift + Space"  # quick actions on selected text; with nothing selected, type a question
 HOME = Path(os.environ.get("APPDATA", ".")) / APP
 CONFIG = HOME / "config.json"
 LOG_FILE = HOME / "pointy.log"
@@ -50,6 +51,12 @@ DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl
             "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "natural:en_US-lessac-medium", "rate": 0, "whisper": "small.en", "buddy": True,
             "confirm_actions": True, "web_search": True, "wake_word": False, "follow_up": True,
             "intro_done": False,  # the welcome tour has been shown (it runs on the first start)
+            "autostart": True,    # the installed app starts with Windows
+            "setup_done": False,  # the first-start questions (downloads, start with Windows, the tour) are answered
+            "speech": True,       # talking to Pointy: needs the speech models (downloaded once, with permission)
+            "easy": False,        # Easy mode: bigger bubble text, a slower voice, simpler words
+            # apps Pointy never takes a screenshot of while they're in front (Settings > Privacy)
+            "private_apps": "1Password, Bitwarden, KeePass, KeePassXC, LastPass, Dashlane",
             # Fast mode: questions go to a quick online vision model instead (the main model stays for when it's off)
             "fast": False, "fast_provider": "Gemini", "fast_url": PROVIDERS["Gemini"], "fast_model": "gemini-2.5-flash"}
 
@@ -73,7 +80,7 @@ def validate(raw):
     c = dict(DEFAULTS)
     if not isinstance(raw, dict):
         return c
-    for k in ("url", "model", "voice", "fast_url", "fast_model"):
+    for k in ("url", "model", "voice", "fast_url", "fast_model", "private_apps"):
         if isinstance(raw.get(k), str):
             c[k] = raw[k].strip()
     for k in ("url", "fast_url", "fast_model"):
@@ -93,9 +100,11 @@ def validate(raw):
     rate = raw.get("rate")
     if isinstance(rate, (int, float)) and not isinstance(rate, bool):
         c["rate"] = int(min(max(rate, RATE_RANGE[0]), RATE_RANGE[1]))
-    for k in ("web_search", "confirm_actions", "buddy", "wake_word", "fast", "follow_up", "intro_done"):
+    for k in ("web_search", "confirm_actions", "buddy", "wake_word", "fast", "follow_up", "intro_done", "autostart", "easy", "setup_done", "speech"):
         if isinstance(raw.get(k), bool):
             c[k] = raw[k]
+    if "setup_done" not in raw and "provider" in raw:  # set up before the first-start window existed
+        c["setup_done"] = True
     if "provider" not in raw:  # fresh install
         c["provider"] = DEFAULTS["provider"]
     return c
@@ -111,11 +120,15 @@ def load_config():
         return dict(DEFAULTS)
 
 
+_save_lock = threading.Lock()  # Settings, the setup window and the intro can save from different threads
+
+
 def save_config():
-    HOME.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    os.replace(tmp, CONFIG)  # atomic: a crash mid-write never leaves a half-written config
+    with _save_lock:
+        HOME.mkdir(parents=True, exist_ok=True)
+        tmp = CONFIG.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        os.replace(tmp, CONFIG)  # atomic: a crash mid-write never leaves a half-written config
 
 
 def api_key(url):

@@ -19,10 +19,13 @@ const keys = (combo) => combo.split('+').map((k) => `<kbd>${esc(k.trim())}</kbd>
 function open(tab) {
   showTab(tab || S.tab);
   S.unread = false;
+  S.taskHint = null;  // seen: the panel shows the task's own messages
   updateHint();
   clearTimeout(S.closing);
   if (!S.open) {
     S.open = true;
+    meter();
+    wake();
     P.ui('open');
     requestAnimationFrame(() => requestAnimationFrame(() => {
       document.body.classList.add('open');
@@ -35,6 +38,8 @@ function open(tab) {
 function close() {
   if (!S.open) return;
   S.open = false;
+  meter();
+  wake();  // the pill is back
   document.body.classList.remove('open');
   $('#panel').inert = true;
   clearTimeout(S.closing);
@@ -49,14 +54,25 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.open) close(); 
 const TABS = ['chat', 'memory', 'settings'];
 function showTab(name) {
   S.tab = name;
-  $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+  $$('#tabs button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.tab === name);
+    b.setAttribute('aria-selected', String(b.dataset.tab === name));
+  });
   TABS.forEach((t, i) => {
     const page = $('#' + t);
     page.classList.toggle('on', t === name);
     page.classList.toggle('left', i < TABS.indexOf(name));
   });
   moveThumb();
+  meter();
+  wake();
   if (name === 'memory') P.send({ cmd: 'memory' });
+}
+// The engine sends the mic level only while recording or while the Settings meter is on screen.
+let meterOn = false;
+function meter() {
+  const want = S.open && S.tab === 'settings';
+  if (want !== meterOn) P.send({ cmd: 'meter', on: (meterOn = want) });
 }
 function moveThumb() {
   const b = $(`#tabs button[data-tab="${S.tab}"]`), thumb = $('#tabs .thumb');
@@ -326,24 +342,28 @@ function fillForm(c) {
   S.cfg = c;
   options(F('provider'), Object.keys(S.providers), c.provider);
   options(F('fast_provider'), Object.keys(S.providers).filter((p) => p !== 'Ollama'), c.fast_provider);
-  for (const k of ['url', 'model', 'key', 'fast_url', 'fast_model', 'fast_key']) F(k).value = c[k] || '';
+  for (const k of ['url', 'model', 'key', 'fast_url', 'fast_model', 'fast_key', 'private_apps']) F(k).value = c[k] || '';
   for (const k of ['hotkey', 'dictate_hotkey', 'whisper']) F(k).value = c[k];
   if (![...F('voice').options].some((o) => o.value === c.voice)) options(F('voice'), [c.voice], c.voice);
   F('voice').value = c.voice;
   F('rate').value = c.rate;
   rangeFill();
-  for (const k of ['wake_word', 'follow_up', 'buddy', 'confirm_actions', 'web_search', 'fast']) F(k).checked = !!c[k];
+  for (const k of ['wake_word', 'follow_up', 'buddy', 'confirm_actions', 'web_search', 'fast', 'autostart', 'easy', 'speech']) F(k).checked = !!c[k];
   $('#privacy').textContent = c.privacy || '';
   $('#fast-privacy').textContent = c.fast_privacy || '';
   foldFast();
 }
-function foldFast() { $('#fast-fields').classList.toggle('off', !F('fast').checked); }
+function foldFast() {
+  const off = !F('fast').checked;
+  $('#fast-fields').classList.toggle('off', off);
+  $('#fast-fields').inert = off;  // folded away: Tab mustn't land in fields nobody can see
+}
 function collect() {
   const d = {};
   for (const k of ['provider', 'url', 'model', 'key', 'hotkey', 'dictate_hotkey', 'whisper', 'voice',
-    'fast_provider', 'fast_url', 'fast_model', 'fast_key']) d[k] = F(k).value;
+    'fast_provider', 'fast_url', 'fast_model', 'fast_key', 'private_apps']) d[k] = F(k).value;
   d.rate = Number(F('rate').value);
-  for (const k of ['wake_word', 'follow_up', 'buddy', 'confirm_actions', 'web_search', 'fast']) d[k] = F(k).checked;
+  for (const k of ['wake_word', 'follow_up', 'buddy', 'confirm_actions', 'web_search', 'fast', 'autostart', 'easy', 'speech']) d[k] = F(k).checked;
   return d;
 }
 let urlTimer = null;
@@ -366,6 +386,7 @@ $('#save').addEventListener('click', () => P.send({ cmd: 'save', form: collect()
 $('#refresh-models').addEventListener('click', () => P.send({ cmd: 'models', form: collect() }));
 $('#test').addEventListener('click', () => P.send({ cmd: 'test', form: collect() }));
 $('#intro').addEventListener('click', () => { close(); P.send({ cmd: 'intro' }); });
+$('#quit').addEventListener('click', () => P.ui('quit'));
 $('#preview').addEventListener('click', () => P.send({ cmd: 'preview_voice', form: collect() }));
 
 function note(text) {
@@ -378,7 +399,10 @@ function note(text) {
 P.on((m) => {
   const d = m.d;
   switch (m.t) {
-    case 'hello':
+    case 'hello':  // also after the engine restarts: start the chat over, and tell it about the meter again
+      log.innerHTML = welcomeHTML;
+      lastDay = null;
+      if (meterOn) P.send({ cmd: 'meter', on: true });
       S.providers = d.providers;
       S.explain = d.explain_key;
       options(F('hotkey'), d.hotkeys);
@@ -414,12 +438,17 @@ P.on((m) => {
       break;
     case 'memory': showMemory(d); break;
     case 'glance': S.glance = d; updateHint(); break;
-    case 'hint': S.taskHint = d; updateHint(); break;
+    case 'hint':
+      S.taskHint = d;
+      updateHint();
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => { S.taskHint = null; updateHint(); }, 60000);  // old news after a minute
+      break;
     case 'unread': if (!S.open) { S.unread = true; updateHint(); } break;
     case 'level': S.level = d[0]; S.input = d[1]; break;
     case 'expand': open('chat'); break;
     case 'open_tab': open(d); break;
-    case 'peek': document.body.classList.toggle('away', !d); break;
+    case 'peek': document.body.classList.toggle('away', !d); wake(); break;
     case 'blur': setTimeout(() => { if (!document.hasFocus()) close(); }, 150); break;
     case 'engine_down':
       addChat({ role: 'dim', text: "Pointy's engine stopped. Its log is in %APPDATA%\\Pointy\\pointy.log. Restart Pointy to carry on." });
@@ -428,7 +457,10 @@ P.on((m) => {
   }
 });
 
-// ---------- the frame loop: only what's on screen moves ----------
+// ---------- the frame loop: only what's on screen moves, and nothing while the pill is away ----------
+let hintTimer = null, running = false;
+const drawing = () => (S.open ? S.tab === 'settings' : !document.body.classList.contains('away'));
+function wake() { if (!running && drawing()) { running = true; requestAnimationFrame(frame); } }
 function frame(ms) {
   const t = ms / 1000;
   if (!S.open) drawLive(t);
@@ -436,9 +468,9 @@ function frame(ms) {
     S.meter = Math.max(Math.min(1, S.input * 1.4), S.meter * 0.85);  // rises at once, falls back smoothly
     $('#meter').style.transform = `scaleX(${S.meter})`;
   }
-  requestAnimationFrame(frame);
+  if (drawing()) requestAnimationFrame(frame); else running = false;
 }
-requestAnimationFrame(frame);
+wake();
 showTab('chat');
 setState('idle');
 updateHint();

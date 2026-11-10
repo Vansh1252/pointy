@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Set up Pointy</title>
+<link rel="stylesheet" href="setup.css">
+</head>
+<body>
+<form id="card" autocomplete="off">
+  <img src="icon.png" alt="" width="40" height="40">
+  <h1>Welcome to Pointy</h1>
+  <p class="lead">Before anything is downloaded or changed on this PC, choose what you want. You can change all of it later in Settings.</p>
+
+  <label class="choice"><input type="checkbox" name="speech" checked><i></i>
+    <span><b>Talk to Pointy with your voice</b>Downloads the speech models once (about 540 MB). They run on this PC, so your voice never leaves it. Without them, you type your questions instead.</span></label>
+  <label class="choice"><input type="checkbox" name="natural_voice" checked><i></i>
+    <span><b>A natural voice for answers</b>Downloads one voice (about 63 MB). Turn this off to use the voice Windows already has.</span></label>
+  <label class="choice"><input type="checkbox" name="autostart"><i></i>
+    <span><b>Start Pointy when Windows starts</b>So it's there when you need it. You can always quit it from the tray or Settings.</span></label>
+  <label class="choice"><input type="checkbox" name="tour" checked><i></i>
+    <span><b>Show me around</b>A one-minute tour of what Pointy can do. Esc skips it.</span></label>
+
+  <div class="actions">
+    <button type="button" id="quit">Quit</button>
+    <button type="submit" class="accent">Start Pointy</button>
+  </div>
+</form>
+<script src="setup.js"></script>
+</body>
+</html>
