@@ -184,6 +184,22 @@ def check_watch(until, b64):
     return r.get("happened") is True, replies.clean(r.get("say"), 200)
 
 
+def make_page(what):
+    """A self-contained HTML page (3D scene, animation or small tool) built by the model, or None if it didn't
+    write one. Text only, like draw_picture. The UI shows it in a locked-down window (see ui/main.js)."""
+    t = time.perf_counter()
+    raw = llm.chat({
+        "model": settings()["model"],
+        "messages": [{"role": "user", "content": prompts.MAKE.format(what=what)}],
+        "temperature": 0.3,
+        "max_tokens": 8000,  # a full three.js scene is 2-5k tokens
+        "stream": False,
+    }, settings())
+    html = replies.html_page(raw)
+    log.info("made %r (%s chars) in %.1fs", what[:60], len(html or ""), time.perf_counter() - t)
+    return html
+
+
 def draw_picture(what):
     """A line drawing of `what` from the model, as svg_strokes output. Text only (no screenshot), so it's quicker."""
     t = time.perf_counter()

@@ -177,6 +177,9 @@ def handle(kind, data):
         say(data, "Heard", sticky=True)
     elif kind == "say_early":  # the answer's first line, while the model is still writing the rest
         say(data, sticky=True)
+    elif kind == "creation":  # a page the model built: the UI opens it in its own locked-down window
+        send("creation", data)
+        chat("dim", f"Made: {data['title']}")
     elif kind == "sketch":
         send("sketch", sketch_payload(data))
     elif kind == "sketch_part":  # this box is drawn while its sentence is spoken

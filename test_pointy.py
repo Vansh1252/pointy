@@ -1570,6 +1570,33 @@ def test_dictation_keeps_an_image_on_the_clipboard():
         win32.clipboard_holds_other, hands.keyboard.Controller, win32.set_clipboard_text = real
         hands._typer = None
 
+def test_make_builds_a_page_while_the_intro_is_spoken():
+    reply = replies.parse_reply(json.dumps({"say": "Here's a solar system.", "steps": [],
+                                            "make": "A 3D solar system with orbiting planets."}))
+    assert reply["make"].startswith("A 3D solar system")
+    page = "<!doctype html><html><body>hi</body></html>"
+    assert replies.html_page("Sure!\n```html\n" + page + "\n```") == page and replies.html_page("no page here") is None
+    spoken, real = [], (conversation.say_once, brain.make_page)
+    conversation.say_once = spoken.append
+    brain.make_page = lambda what: page
+    try:
+        drain(); bus.cancel.clear()
+        conversation.present(reply, GEOM)
+        brain.make_page = lambda what: None  # the model didn't write a page: say so, open nothing
+        conversation.present(reply, GEOM)
+    finally:
+        conversation.say_once, brain.make_page = real
+    msgs = drain()
+    made = [d for k, d in msgs if k == "creation"]
+    assert spoken[0] == "Here's a solar system." and len(made) == 1 and made[0]["html"] == page
+    assert made[0]["title"] == "A 3D solar system with orbiting planets"
+    assert any(k == "notice_quiet" and "couldn't build" in d for k, d in msgs)
+
+def test_make_only_when_asked():
+    r = {"act": {"action": "none"}, "task": "", "watch": "", "make": "A spinning cube."}
+    assert replies.only_what_was_asked(dict(r), "make me a spinning 3D cube")["make"]
+    assert not replies.only_what_was_asked(dict(r), "what is on this page?")["make"]  # a page can't trigger a build
+
 if __name__ == "__main__":
     conversation.start_worker()
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]

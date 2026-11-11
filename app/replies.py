@@ -79,7 +79,7 @@ def parse_reply(raw):
         return {"say": text[:400] or "I didn't get an answer. Try asking again.",
                 "details": text if len(text) > 400 else "", "steps": [], "act": parse_act(None),
                 "remember": [], "forget": [], "search": "", "sketch": None, "task": "", "draw": [], "watch": "",
-                "remind": None, "cancel_reminders": [], "clipboard": "", "translate": []}
+                "remind": None, "cancel_reminders": [], "clipboard": "", "translate": [], "make": ""}
     steps = []
     raw_steps = r.get("steps") if isinstance(r.get("steps"), list) else []
     if not raw_steps and r.get("point_x") is not None:  # older single-point format
@@ -116,7 +116,8 @@ def parse_reply(raw):
             "remind": parse_remind(r.get("remind")),
             "cancel_reminders": [i for i in r.get("cancel_reminders") or [] if isinstance(i, int) and not isinstance(i, bool)],
             "clipboard": r["clipboard"].strip()[:20000] if isinstance(r.get("clipboard"), str) else "",
-            "translate": parse_translate(r.get("translate"))}
+            "translate": parse_translate(r.get("translate")),
+            "make": clean(r.get("make"), 1000)}
 
 
 def parse_translate(items):
@@ -201,6 +202,8 @@ TASK_WORDS = re.compile(r"\breport|\bresearch|\bwrite|\bspreadsheet|\btable\b|\b
 REMIND_WORDS = re.compile(r"\bremind|\btimer\b|\balarm\b|\bwake me\b|\bcancel|\bin \d+ ?(min|hour|sec)", re.I)
 TRANSLATE_WORDS = re.compile(r"\btranslat|\bin (english|hindi|spanish|french|german|japanese|chinese|[a-z]+ish)\b|"
                              r"\bwhat does (this|it|that) (say|mean)\b", re.I)
+MAKE_WORDS = re.compile(r"\b(make|build|create|show|animat\w*|simulat\w*|3d|model|game|timer|stopwatch|"
+                        r"converter|calculator|tool|widget|visuali[sz]\w*)\b", re.I)
 CLIP_WORDS = re.compile(r"\bcop(y|ied)\b|\bclipboard|\bpaste", re.I)
 # Words that ask Pointy to do something on the PC. Without one, an action in the reply came from what's on the
 # screen (a web page can say "open evil.com"), not from the user, so it's dropped.
@@ -241,9 +244,19 @@ def only_what_was_asked(reply, question, may_act=True):
         reply["watch"] = ""
     if reply.get("task") and (acting or not TASK_WORDS.search(question)):
         reply["task"] = ""
+    if reply.get("make") and (acting or not MAKE_WORDS.search(question)):
+        reply["make"] = ""
     if acting:  # "google best laptops" opens the search for them; Pointy doesn't also look it up itself first
         reply["search"] = ""
     return reply
+
+
+def html_page(raw):
+    """The HTML page in a model's reply (bare, or inside ```html fences), or None."""
+    m = re.search(r"<!doctype html.*</html>|<html.*</html>", raw or "", re.I | re.S)
+    if not m:
+        return None
+    return m.group(0)[:300_000]
 
 
 def parse_draw(items):

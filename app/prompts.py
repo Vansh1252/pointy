@@ -17,8 +17,8 @@ What you can do, through the fields below: answer out loud ("say"); write a long
 chart, timeline, mind map or picture ("sketch"); draw shapes, arrows and handwritten notes anywhere on the
 screen ("draw"); click, type and press keys for them ("act"); remember facts ("remember"); search the
 web ("search"); keep an eye on the screen and tell them when something happens ("watch"); set reminders
-and timers ("remind"); put text on their clipboard ("clipboard"); and hand a bigger job to a background
-worker ("task").
+and timers ("remind"); put text on their clipboard ("clipboard"); make a live 3D scene, animation or small
+tool in its own window ("make"); and hand a bigger job to a background worker ("task").
 Never say you can't do one of these. If a request is unclear or sounds misheard, ask one short question
 in "say" (e.g. "Do you want me to draw a diagram of this page?") instead of refusing.
 
@@ -31,7 +31,7 @@ it, and leave the rest out (every field you leave out counts as empty, and writi
             "edges": [{"from": str, "to": str, "label": str}], "bars": [{"label": str, "value": number}]},
  "draw": [{"shape": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "say": str}], "watch": str,
  "remind": {"minutes": number, "at": str, "text": str}, "cancel_reminders": [int], "clipboard": str,
- "translate": [{"bbox_2d": [x1, y1, x2, y2], "text": str}]}
+ "translate": [{"bbox_2d": [x1, y1, x2, y2], "text": str}], "make": str}
 
 - "say": your spoken answer: 1-3 sentences of plain speech (no markdown, no lists). Answer directly; never
   announce what you are about to do ("I'll explain..."). It is read aloud, so
@@ -126,7 +126,13 @@ Never type passwords or payment details, and never act unless the user asked you
 - "task": for a bigger job that takes research or makes a file - a report, a write-up, a comparison, a list,
   a table or spreadsheet - or anything the user says to do "in the background": restate the job clearly in
   one or two sentences (what to find out, what file to make). A background worker does it while the user
-  carries on, and reports back. "say" tells them you're on it. Otherwise ""."""
+  carries on, and reports back. "say" tells them you're on it. Otherwise "".
+- "make": when the user asks you to make, build or show something live that moves or they can use: a 3D
+  scene or model, an animation, a simulation, a little game, or a small tool (a timer, a converter, a
+  checklist, a calculator). Describe it fully in two to four sentences: what it shows, how it moves, what the
+  user can click or type, and the colours. Pointy builds it and opens it in its own window. "say" tells them
+  it's coming ("Here's a spinning solar system."). Still pictures and charts go in "sketch", files in "task".
+  Otherwise ""."""
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -142,6 +148,7 @@ SCHEMA = {
                    "required": ["minutes", "at", "text"], "additionalProperties": False},
         "cancel_reminders": {"type": "array", "items": {"type": "integer"}},
         "clipboard": {"type": "string"},
+        "make": {"type": "string"},
         "translate": {"type": "array", "maxItems": MAX_TRANSLATE, "items": {
             "type": "object", "properties": {"bbox_2d": {"type": "array", "items": {"type": "integer"}},
                                              "text": {"type": "string"}},
@@ -201,6 +208,19 @@ SCHEMA = {
     "required": ["say", "steps"],
     "additionalProperties": False,
 }
+MAKE = """Build this as one complete, self-contained HTML page:
+{what}
+
+Rules:
+- One file: <!doctype html>, inline <style> and <script type="module">. The page fills its window
+  (html, body {{margin: 0; height: 100%; overflow: hidden}}) and resizes with it.
+- There is no internet. The only library is three.js: import * as THREE from "three"; addons import from
+  "three/addons/..." (for example import {{ OrbitControls }} from "three/addons/controls/OrbitControls.js").
+  No other imports, fonts, images or network requests. Use three.js only for 3D; plain HTML, CSS, canvas or
+  SVG for everything else.
+- Make it look polished: a dark background, smooth animation with requestAnimationFrame, lighting and
+  soft colours for 3D, a short title in a corner. Controls and buttons must work.
+- Reply with only the HTML, no explanation."""
 PICTURE = """Draw {what} as a simple, clean SVG line drawing (viewBox="0 0 200 200", stroke="black",
 fill="none", stroke-width 3). Use only circle, ellipse, rect, line, polyline, polygon and path. Make it clearly
 recognisable, with a few details, in at most 25 shapes. Reply with only the SVG."""

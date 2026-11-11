@@ -1,6 +1,6 @@
 // Pointy's windows: the notch (pill + panel), the see-through overlay (buddy arrow, bubble, drawings) and the
 // tray icon. The engine (Python: voice, hotkeys, the model) runs as a child process and talks JSON lines.
-const { app, BrowserWindow, screen, ipcMain, Tray, Menu, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, Tray, Menu, nativeImage, shell, protocol, session } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -17,6 +17,8 @@ let update = null;  // a new version, downloaded and ready to install: { updater
 // Chromium stops painting a window it thinks is covered, and the full-screen overlay sits above the notch:
 // the pill could freeze halfway through an animation. The windows are always visible, so skip that check.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+// Pages the model builds (see showCreation) load from pointy-make://, which has to be registered before start.
+protocol.registerSchemesAsPrivileged([{ scheme: 'pointy-make', privileges: { standard: true, secure: true } }]);
 
 const primary = app.requestSingleInstanceLock();
 if (!primary) {  // already running: that copy opens its panel
@@ -80,6 +82,7 @@ const REPLAY = ['state', 'glance', 'fullscreen'], latest = {};
 function route(m) {
   if (REPLAY.includes(m.t)) latest[m.t] = m;
   if (m.t === 'quick_menu') return showQuick(m.d);
+  if (m.t === 'creation') return showCreation(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
   if (m.t === 'fullscreen') fullscreen = m.d;  // stay out of the way of games and videos
   if (m.t === 'state') {
@@ -269,6 +272,61 @@ function showQuick(data) {
     quick.focus();
   };
   if (quick.webContents.isLoading()) quick.webContents.once('did-finish-load', go); else go();
+}
+
+// ---------- creations: 3D scenes, animations and small tools the model builds ----------
+// The page is code written by the model, so it's treated as untrusted: its own in-memory session, sandboxed, no
+// preload (it can't reach the engine or the other windows), no permissions (camera, mic...), and it can load
+// nothing but itself and the bundled three.js: no internet, no files. Esc or the close button closes it.
+// Installed: a resources folder (electron-builder leaves any "examples" folder out of app.asar, and the addons live there).
+const THREE_DIR = app.isPackaged ? path.join(process.resourcesPath, 'three') : path.join(__dirname, 'node_modules', 'three');
+const IMPORTS = '<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>';
+const MAKE_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; "
+  + "media-src data: blob:; font-src data:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+const pages = new Map();  // window id -> its HTML, while the window is open
+let made = 0, makeSession = null;
+
+function creationSession() {
+  if (makeSession) return makeSession;
+  makeSession = session.fromPartition('pointy-creations');  // no "persist:": nothing it stores outlives Pointy
+  const notFound = () => new Response('', { status: 404 });
+  makeSession.protocol.handle('pointy-make', (req) => {
+    const u = new URL(req.url), html = pages.get(u.hostname);
+    if (html === undefined) return notFound();
+    if (u.pathname === '/') {
+      const page = /<head[^>]*>|<html[^>]*>/i.test(html) ? html.replace(/<head[^>]*>|<html[^>]*>/i, (t) => t + IMPORTS) : IMPORTS + html;
+      return new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': MAKE_CSP } });
+    }
+    const m = u.pathname.match(/^\/three\/(build|examples\/jsm)\/([\w/.-]+\.js)$/);
+    if (!m || m[2].includes('..')) return notFound();
+    try {
+      return new Response(fs.readFileSync(path.join(THREE_DIR, m[1], m[2])), { headers: { 'content-type': 'text/javascript' } });
+    } catch { return notFound(); }
+  });
+  makeSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(pointy-make|data|blob):/.test(d.url) }));
+  makeSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  makeSession.setPermissionCheckHandler(() => false);
+  return makeSession;
+}
+
+function showCreation(d) {
+  if (!d || typeof d.html !== 'string' || quitting) return;
+  const id = 'c' + ++made;
+  pages.set(id, d.html);
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = Math.min(760, area.width - 48), h = Math.min(540, area.height - 48);
+  const win = new BrowserWindow({  // pinned in the bottom-right corner, above other windows, out of the way
+    x: area.x + area.width - w - 24, y: area.y + area.height - h - 24, width: w, height: h,
+    title: `Pointy made: ${String(d.title || 'something').slice(0, 60)}`, icon: path.join(__dirname, 'icon.png'),
+    alwaysOnTop: true, backgroundColor: '#101114', show: false,
+    webPreferences: { session: creationSession(), sandbox: true, contextIsolation: true, nodeIntegration: false,
+      webviewTag: false, spellcheck: false, devTools: !app.isPackaged },
+  });
+  win.removeMenu();
+  win.webContents.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'Escape') win.close(); });
+  win.on('closed', () => pages.delete(id));
+  win.once('ready-to-show', () => win.show());
+  win.loadURL(`pointy-make://${id}/`);
 }
 
 function expand() {

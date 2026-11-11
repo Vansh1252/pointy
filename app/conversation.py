@@ -267,6 +267,30 @@ def picture(sk, intro):
     return sk
 
 
+def make(what, intro):
+    """Build the page while the intro is spoken, then open it in its own window (see ui/main.js)."""
+    box = {}
+    def fetch():
+        try:
+            box["ok"] = brain.make_page(what)
+        except Exception:
+            log.exception("couldn't make %r", what[:60])
+    t = threading.Thread(target=fetch, daemon=True, name="make")
+    t.start()
+    say_once(intro)
+    if t.is_alive():
+        bus.ui.put(("state", "thinking"))
+        bus.ui.put(("notice_quiet", "Building it..." if cfg["fast"] else
+                    "Building it... (3D scenes come out much better with Fast mode on)"))
+    run_cancellable(t.join)
+    if bus.cancel.is_set():
+        return
+    if not box.get("ok"):
+        bus.ui.put(("notice_quiet", "I couldn't build that this time. Try asking again, a bit more simply."))
+        return
+    bus.ui.put(("creation", {"title": what.split(".")[0][:60], "html": box["ok"]}))
+
+
 def present(reply, geom):
     """Speak the intro, then show and speak each step in turn. The UI thread does the drawing."""
     steps = reply["steps"]
@@ -274,7 +298,10 @@ def present(reply, geom):
     if reply.get("translate"):  # laid over the original text, until Esc or the next question
         bus.ui.put(("translate", [(replies.to_rect(t["box"], geom), t["text"]) for t in reply["translate"]]))
     sk = reply.get("sketch")
-    if sk and sk["kind"] == "picture":
+    if reply.get("make"):
+        make(reply["make"], reply["say"])  # speaks the intro while the page is built
+        sk = None  # the live page replaces any sketch
+    elif sk and sk["kind"] == "picture":
         sk = picture(sk, reply["say"])  # speaks the intro while the drawing is made
     else:
         if sk:
