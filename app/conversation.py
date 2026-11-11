@@ -258,6 +258,7 @@ def picture(sk, intro):
         bus.ui.put(("state", "thinking"))
         bus.ui.put(("notice_quiet", f"Drawing {sk['title']}..."))
     run_cancellable(t.join)
+    bus.ui.put(("state", bus.rest_state()))  # the wait is over: no "thinking" on screen after it
     if bus.cancel.is_set():
         return None
     if "ok" not in box:
@@ -292,6 +293,7 @@ def make(what, intro):
         bus.ui.put(("notice_quiet", "Building it..." if cfg["fast"] else
                     "Building it... (3D scenes come out much better with Fast mode on)"))
     run_cancellable(t.join)
+    bus.ui.put(("state", bus.rest_state()))  # the wait is over: no "thinking" on screen after it
     if bus.cancel.is_set():
         return
     if not box.get("ok"):

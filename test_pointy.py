@@ -858,6 +858,7 @@ def test_picture_is_fetched_while_the_intro_is_spoken():
     msgs = drain()
     assert spoken[0] == "Sure, a ship." and [k for k, _ in msgs].count("sketch") == 1
     assert next(d for k, d in msgs if k == "sketch")["picture"][1] == (0, 0, 10, 10)
+    assert [d for k, d in msgs if k == "state"][-1] == "idle"  # not stuck on "thinking" once it's shown
     assert any(k == "notice_quiet" and "couldn't draw" in d for k, d in msgs)
 
 def test_follow_up_on_the_same_screen_continues_the_last_request():
@@ -1591,6 +1592,7 @@ def test_make_builds_a_page_while_the_intro_is_spoken():
     assert spoken[0] == "Here's a solar system." and len(made) == 1 and made[0]["html"] == page
     assert made[0]["title"] == "3D solar system"
     assert any(k == "notice_quiet" and "couldn't build" in d for k, d in msgs)
+    assert [d for k, d in msgs if k == "state"][-1] == "idle"  # not stuck on "thinking" once it's shown
 
 def test_make_only_when_asked():
     r = {"act": {"action": "none"}, "task": "", "watch": "", "make": "A spinning cube."}
