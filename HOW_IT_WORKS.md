@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 102 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 103 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -168,6 +168,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 **Make me something** (`conversation.make`, `brain.make_page`, `showCreation` in `ui/main.js`)
 - The answer's `make` field describes what to build in a few sentences. `replies.only_what_was_asked` drops it unless the question asks to make, build, show or animate something (`MAKE_WORDS`), so a web page can't start a build.
 - While the intro is spoken, `brain.make_page` asks the model (text only, up to 8000 tokens, `prompts.MAKE`) for one self-contained HTML page; `replies.html_page` cuts it out of the reply. No page: Pointy says it couldn't build it.
+- **The 3D kit** (`ui/kit.js`, imported as `"pointy"`): `stage` (full screen, backdrop, bloom on dark ones, drag to rotate), `stars`, `sun`, `planet` (looks: rocky, earth, gas, ice, lava, moon; rings, moons, orbit line, label), `sphere`, `label`, `orbit`, `title`, `onFrame`. Textures are painted from noise on a canvas. `prompts.KIT` teaches the model the API with a solar system example; a page that imports the kit gets its window resized to the whole screen. With it, Gemma 12B wrote a full solar system in 35 s (3,000 characters) instead of a minute of plain spheres.
 - It appears while it's written. `prompts.MAKE` asks for the page as steps that each add something visible, one `<script type="module">` per step named by a `// Step: The sun` comment, sharing `window.scene` and a `window.updates` list of per-frame functions. `llm.chat(on_text=...)` passes the text so far, and `conversation.build_progress` (at most every 0.25 s) sends the finished step names and the page so far as `build` messages. In `ui/main.js`, `liveBuild` opens the window as soon as the styles and markup before the first script have arrived, and `addSteps` runs each script in the page the moment its `</script>` arrives. The card ticks the steps off. A step that crashes mid-build is fixed once the whole page is in (`finishLive`).
 - The UI floats it see-through in the middle of the screen (a transparent, frameless window, always on top), with Pointy's own Move and close buttons added to the page. Esc closes it. Esc while it's being built hangs up on the model.
 - A page that crashes on opening (`Uncaught` in its console) goes back to the model once (`cmd fix_creation`, `brain.fix_page`) and the window reloads with the fix. CDN links to three.js are pointed at the bundled copy.
@@ -289,7 +290,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 102 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 103 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,

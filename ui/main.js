@@ -86,7 +86,7 @@ function route(m) {
   if (m.t === 'creation') return live ? finishLive(m.d) : showCreation(m.d);
   if (m.t === 'explain' || (m.t === 'build' && !m.d.chars)) { showCard(); setTimeout(fitCard, 150); }
   if (m.t === 'build') liveBuild(m.d);
-  if (m.t === 'escape' && live) closeLive();  // Esc stopped the build  // once the card has laid the answer out
+  if (m.t === 'escape') closeCreations();  // Esc stops a build and puts away what Pointy made (a 3D page fills the screen)  // once the card has laid the answer out
   if (m.t === 'creation_fixed') return reloadCreation(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
   if (m.t === 'fullscreen') fullscreen = m.d;  // stay out of the way of games and videos
@@ -285,7 +285,8 @@ function showQuick(data) {
 // nothing but itself and the bundled three.js: no internet, no files. Esc or the close button closes it.
 // Installed: a resources folder (electron-builder leaves any "examples" folder out of app.asar, and the addons live there).
 const THREE_DIR = app.isPackaged ? path.join(process.resourcesPath, 'three') : path.join(__dirname, 'node_modules', 'three');
-const IMPORTS = '<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>';
+const IMPORTS = '<script type="importmap">{"imports":{"three":"/three/build/three.module.js",'
+  + '"three/addons/":"/three/examples/jsm/","pointy":"/pointy.js"}}</script>';  // pointy: the 3D kit (kit.js)
 const MAKE_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; "
   + "media-src data: blob:; font-src data:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 // Pointy's own buttons on every page: drag to move, x to close (the window has no frame).
@@ -308,6 +309,9 @@ function creationSession() {
       const page = /<head[^>]*>|<html[^>]*>/i.test(html) ? html.replace(/<head[^>]*>|<html[^>]*>/i, (t) => t + IMPORTS) : IMPORTS + html;
       return new Response(page + CHROME, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': MAKE_CSP } });
     }
+    if (u.pathname === '/pointy.js') {
+      return new Response(fs.readFileSync(path.join(__dirname, 'kit.js')), { headers: { 'content-type': 'text/javascript' } });
+    }
     const m = u.pathname.match(/^\/three\/(build|examples\/jsm)\/([\w/.-]+\.js)$/);
     if (!m || m[2].includes('..')) return notFound();
     try {
@@ -325,7 +329,8 @@ function creationSession() {
 const withoutImportMaps = (html) => html
   .replace(/<script[^>]*importmap[^>]*>[\s\S]*?<\/script>/gi, '')
   .replace(/(["'])https?:\/\/[^"']*?three(?:@[^/"']*)?\/build\/three\.module(?:\.min)?\.js\1/g, '$1three$1')
-  .replace(/(["'])https?:\/\/[^"']*?three(?:@[^/"']*)?\/examples\/jsm\//g, '$1three/addons/');
+  .replace(/(["'])https?:\/\/[^"']*?three(?:@[^/"']*)?\/examples\/jsm\//g, '$1three/addons/')
+  .replace(/(["'])https?:\/\/[^"']*\/pointy(?:@[^/"']*)?(?:\.js)?\1/g, '$1pointy$1');  // the 3D kit, "from a CDN"
 
 function reloadCreation(d) {
   const p = d && pages.get(d.id);
@@ -355,8 +360,17 @@ function splitPage(text) {
   return { head: text.slice(0, at), scripts };
 }
 
+// A page built with the 3D kit takes the whole screen it's on (it brings its own backdrop).
+const USES_KIT = /from\s*["']pointy["']/;
+function fullScreen(p) {
+  if (p.full || p.win.isDestroyed()) return;
+  p.full = true;
+  p.win.setBounds(screen.getDisplayMatching(p.win.getBounds()).bounds);
+}
+
 function addSteps(p) {  // run the steps that are complete and haven't run yet, in order
   if (!p.ready || !p.parts || p.win.isDestroyed()) return;
+  if (p.parts.scripts.some((s) => USES_KIT.test(s.code))) fullScreen(p);
   for (const s of p.parts.scripts.slice(p.added)) {
     p.win.webContents.executeJavaScript(`{ const s = document.createElement('script');${s.module ? " s.type = 'module';" : ''}
       s.textContent = ${JSON.stringify(s.code)}; document.body.appendChild(s); }`).catch(() => {});
@@ -393,6 +407,11 @@ function closeLive() {
   if (p && !p.win.isDestroyed()) p.win.close();
 }
 
+function closeCreations() {
+  live = null;
+  for (const p of pages.values()) if (!p.win.isDestroyed()) p.win.close();
+}
+
 function openCreation(title, html, building) {
   if (quitting) return null;
   const id = 'c' + ++made;
@@ -420,6 +439,7 @@ function openCreation(title, html, building) {
     toEngine({ cmd: 'fix_creation', id, html: p.html, error });
   };
   pages.set(id, p);
+  if (!building && USES_KIT.test(html)) fullScreen(p);
   win.webContents.on('console-message', (e) => {
     if (e.level !== 'error' || !/^Uncaught/.test(e.message) || !pages.has(id)) return;
     const error = `${e.message} (line ${e.lineNumber})`;
@@ -446,7 +466,7 @@ function showCard() {
       alwaysOnTop: true, maximizable: false, minimizable: false, fullscreenable: false, show: false,
       title: "Pointy's answer", webPreferences: prefs,
     });
-    card.setAlwaysOnTop(true, 'floating');
+    card.setAlwaysOnTop(true, 'pop-up-menu');  // above a full-screen 3D page
     card.setContentProtection(true);
     card.webContents.setWindowOpenHandler(({ url }) => {
       try { if (['https:', 'http:'].includes(new URL(url).protocol)) shell.openExternal(url); } catch {}

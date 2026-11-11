@@ -31,6 +31,7 @@
       "quick.js",
       "setup.js",
       "card.js",
+      "kit.js",
       "rich.js",
       "icon.png",
       "package.json"

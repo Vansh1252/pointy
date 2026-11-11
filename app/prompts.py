@@ -209,6 +209,39 @@ SCHEMA = {
     "required": ["say", "steps"],
     "additionalProperties": False,
 }
+KIT = """For anything 3D, use Pointy's 3D kit: it makes it look great (a glowing sun, detailed textured planets,
+stars, soft light and glow, drag to rotate, scroll to zoom). import * as kit from "pointy"; then:
+- kit.stage({{ background: "space" }}) fills the whole screen. Call it first. Backgrounds: "space" (stars,
+  planets, anything in space), "white" (objects, models, diagrams), "light", "dark". camera: [x, y, z].
+- kit.title("Solar system", "Drag to rotate, scroll to zoom") puts a title in the top-left corner. With the
+  kit, don't make title panels or a background of your own.
+- kit.stars() fills the sky with stars.
+- kit.sun({{ radius: 8 }}) a glowing sun at the centre that lights everything.
+- kit.planet({{ name: "Earth", look: "earth", radius: 2, distance: 30, speed: 1, moons: 1 }}) a world orbiting the
+  sun, with its orbit line and name. look: "rocky", "earth", "gas", "ice", "lava" or "moon". Also color: "#c1440e",
+  rings: true, tilt: 0.4. Distances from 14 up to about 140; radius 0.5 to 6.
+- kit.sphere({{ look, color, radius, position: [x, y, z] }}) any other ball (atoms, molecules, balls).
+- kit.label(object, "text") a name above any object. kit.orbit(distance) an orbit line.
+- kit.onFrame((dt, t) => ...) runs every frame, to animate anything else. kit.THREE is three.js, and
+  window.scene and window.camera are the stage's.
+Example, as steps:
+<script type="module">
+// Step: Space
+import * as kit from "pointy";
+kit.stage({{ background: "space" }}); kit.stars(); kit.title("Solar system", "Drag to rotate, scroll to zoom");
+</script>
+<script type="module">
+// Step: The sun
+import * as kit from "pointy";
+kit.sun({{ radius: 9 }});
+</script>
+<script type="module">
+// Step: The rocky planets
+import * as kit from "pointy";
+kit.planet({{ name: "Mercury", look: "rocky", radius: 0.9, distance: 16, speed: 1.6 }});
+kit.planet({{ name: "Earth", look: "earth", radius: 2, distance: 34, speed: 1, moons: 1 }});
+</script>
+"""
 MAKE = """Build this as one complete, self-contained HTML page:
 {what}
 
@@ -219,19 +252,17 @@ Rules:
   "three/addons/..." (for example import {{ OrbitControls }} from "three/addons/controls/OrbitControls.js").
   No other imports, fonts, images or network requests. Use three.js only for 3D; plain HTML, CSS, canvas or
   SVG for everything else.
-- It floats see-through over the user's screen: keep html and body transparent (background: transparent), and
-  for three.js use new THREE.WebGLRenderer({{ alpha: true, antialias: true }}) with no scene.background. Put
-  text and controls on small dark rounded panels so they stay readable over anything. Leave the top-right
-  corner (140 x 48 px) empty: Pointy's move and close buttons sit there.
+- 3D: use the kit below; it fills the screen. Anything else (a timer, a converter, a 2D animation) floats
+  see-through over the user's screen: keep html and body transparent (background: transparent), and put
+  text and controls on small dark rounded panels so they stay readable over anything.
+- Leave the top-right corner (140 x 48 px) empty: Pointy's move and close buttons sit there.
 - Build it in 3 to 8 steps that the user watches appear on screen one by one while you write. Put the <style>
   and the HTML markup first. Then write each step as its own <script type="module">, starting with a comment
   naming it in a few plain words (// Step: The sun). Every step adds something the user can see, in a natural
   order: for a solar system, the scene, then the sun, then the planets, then their orbits, then the controls.
-- Scripts don't share variables, so share through window. The first step creates window.scene,
-  window.camera, window.renderer and a list window.updates = [], and starts the animation loop, which calls
-  every function in window.updates and then renders. Every later step imports what it needs from three.js
-  itself, adds its objects to window.scene, and pushes its own animation into window.updates. Pages without
-  3D share the same way, through window.
+- Scripts don't share variables. With the kit, every step imports the kit and adds to the same stage. Without
+  it, share through window (window.state = ...).
+{kit}
 - Make it look polished: smooth animation with requestAnimationFrame, lighting and soft colours for 3D, a
   short title in the top-left. Controls and buttons must work.
 - Reply with only the HTML, no explanation."""
@@ -240,7 +271,10 @@ MAKE_FIX = """This HTML page crashes when it opens, with this error:
 
 Fix the cause. Use only functions that really exist in three.js r186; if you aren't sure one exists, write the
 code another way. There is no internet: import three.js only as import * as THREE from "three" and addons from
-"three/addons/...". Keep everything else the same. Reply with only the complete fixed HTML.
+"three/addons/...", and Pointy's kit as import * as kit from "pointy". Keep everything else the same.
+Reply with only the complete fixed HTML.
+
+{kit}
 
 {html}"""
 PICTURE = """Draw {what} as a simple, clean SVG line drawing (viewBox="0 0 200 200", stroke="black",

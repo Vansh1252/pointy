@@ -1605,6 +1605,11 @@ def test_make_builds_a_page_while_the_intro_is_spoken():
     assert any(k == "notice_quiet" and "couldn't build" in d for k, d in msgs)
     assert [d for k, d in msgs if k == "state"][-1] == "idle"  # not stuck on "thinking" once it's shown
 
+def test_make_prompts_teach_the_3d_kit():
+    page = prompts.MAKE.format(what="A solar system.", kit=prompts.KIT.format())
+    assert 'import * as kit from "pointy"' in page and "kit.planet({ name:" in page and "{{" not in page
+    assert "kit.sun" in prompts.MAKE_FIX.format(error="x", html="<p>{a}</p>", kit=prompts.KIT.format())
+
 def test_make_only_when_asked():
     r = {"act": {"action": "none"}, "task": "", "watch": "", "make": "A spinning cube."}
     assert replies.only_what_was_asked(dict(r), "make me a spinning 3D cube")["make"]

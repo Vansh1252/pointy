@@ -190,7 +190,7 @@ def make_page(what, stop=None, on_text=None):
     t = time.perf_counter()
     raw = llm.chat({
         "model": settings()["model"],
-        "messages": [{"role": "user", "content": prompts.MAKE.format(what=what)}],
+        "messages": [{"role": "user", "content": prompts.MAKE.format(what=what, kit=prompts.KIT.format())}],
         "temperature": 0.3,
         "max_tokens": 8000,  # a full three.js scene is 2-5k tokens
         "stream": False,
@@ -204,7 +204,7 @@ def fix_page(html, error):
     """The page from make_page, fixed by the model after it crashed with `error` (once), or None."""
     raw = llm.chat({
         "model": settings()["model"],
-        "messages": [{"role": "user", "content": prompts.MAKE_FIX.format(error=error[:500], html=html[:60_000])}],
+        "messages": [{"role": "user", "content": prompts.MAKE_FIX.format(error=error[:500], html=html[:60_000], kit=prompts.KIT.format())}],
         "temperature": 0.2,
         "max_tokens": 8000,
         "stream": False,
