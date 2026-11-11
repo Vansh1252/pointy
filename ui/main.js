@@ -83,6 +83,7 @@ function route(m) {
   if (REPLAY.includes(m.t)) latest[m.t] = m;
   if (m.t === 'quick_menu') return showQuick(m.d);
   if (m.t === 'creation') return showCreation(m.d);
+  if (m.t === 'creation_fixed') return reloadCreation(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
   if (m.t === 'fullscreen') fullscreen = m.d;  // stay out of the way of games and videos
   if (m.t === 'state') {
@@ -283,7 +284,7 @@ const THREE_DIR = app.isPackaged ? path.join(process.resourcesPath, 'three') : p
 const IMPORTS = '<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>';
 const MAKE_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; "
   + "media-src data: blob:; font-src data:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
-const pages = new Map();  // window id -> its HTML, while the window is open
+const pages = new Map();  // window id -> { html, win }, while the window is open
 let made = 0, makeSession = null;
 
 function creationSession() {
@@ -291,7 +292,7 @@ function creationSession() {
   makeSession = session.fromPartition('pointy-creations');  // no "persist:": nothing it stores outlives Pointy
   const notFound = () => new Response('', { status: 404 });
   makeSession.protocol.handle('pointy-make', (req) => {
-    const u = new URL(req.url), html = pages.get(u.hostname);
+    const u = new URL(req.url), html = pages.get(u.hostname)?.html;
     if (html === undefined) return notFound();
     if (u.pathname === '/') {
       const page = /<head[^>]*>|<html[^>]*>/i.test(html) ? html.replace(/<head[^>]*>|<html[^>]*>/i, (t) => t + IMPORTS) : IMPORTS + html;
@@ -309,10 +310,23 @@ function creationSession() {
   return makeSession;
 }
 
+// Models often load three.js from a CDN (blocked here), in their own import map or straight in the import.
+// Both are pointed at the bundled copy instead: only our import map stays, and CDN links become "three".
+const withoutImportMaps = (html) => html
+  .replace(/<script[^>]*importmap[^>]*>[\s\S]*?<\/script>/gi, '')
+  .replace(/(["'])https?:\/\/[^"']*?three(?:@[^/"']*)?\/build\/three\.module(?:\.min)?\.js\1/g, '$1three$1')
+  .replace(/(["'])https?:\/\/[^"']*?three(?:@[^/"']*)?\/examples\/jsm\//g, '$1three/addons/');
+
+function reloadCreation(d) {
+  const p = d && pages.get(d.id);
+  if (!p || typeof d.html !== 'string' || p.win.isDestroyed()) return;
+  p.html = withoutImportMaps(d.html);
+  p.win.webContents.reload();
+}
+
 function showCreation(d) {
   if (!d || typeof d.html !== 'string' || quitting) return;
   const id = 'c' + ++made;
-  pages.set(id, d.html);
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   const w = Math.min(760, area.width - 48), h = Math.min(540, area.height - 48);
   const win = new BrowserWindow({  // pinned in the bottom-right corner, above other windows, out of the way
@@ -324,6 +338,14 @@ function showCreation(d) {
   });
   win.removeMenu();
   win.webContents.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'Escape') win.close(); });
+  pages.set(id, { html: withoutImportMaps(d.html), win });
+  // A 12B model often calls a three.js function that doesn't exist. The first crash goes back to the model once.
+  let asked = false;
+  win.webContents.on('console-message', (e) => {
+    if (asked || e.level !== 'error' || !/^Uncaught/.test(e.message) || !pages.has(id)) return;
+    asked = true;
+    toEngine({ cmd: 'fix_creation', id, html: pages.get(id).html, error: `${e.message} (line ${e.lineNumber})` });
+  });
   win.on('closed', () => pages.delete(id));
   win.once('ready-to-show', () => win.show());
   win.loadURL(`pointy-make://${id}/`);

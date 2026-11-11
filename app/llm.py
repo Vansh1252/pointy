@@ -67,8 +67,10 @@ def to_ollama(body):
             msgs.append({"role": m["role"], "content": text, **({"images": images} if images else {})})
         else:
             msgs.append({"role": m["role"], "content": c})
+    # think: thinking models (Gemma 4, Qwen 3) otherwise reason out loud first, spending the whole token budget on
+    # it (a 3-word answer hit 300 tokens). Pointy needs answers fast; models that can't think ignore it.
     out = {"model": body["model"], "messages": msgs, "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE,
-           "options": {"num_ctx": OLLAMA_CTX}}
+           "think": False, "options": {"num_ctx": OLLAMA_CTX}}
     if "max_tokens" in body:
         out["options"]["num_predict"] = body["max_tokens"]
     if "temperature" in body:
@@ -98,7 +100,7 @@ def _stream_lines(url, payload, s, stop=None):
 
 def _streamed(chunks, on_say):
     """Join streamed text; call on_say(text) once, the moment the "say" value is complete."""
-    text, said = "", False
+    text, said = "", on_say is None
     for piece in chunks:
         text += piece
         if not said:
@@ -127,47 +129,37 @@ def _cut_off(body):
 
 
 def chat(body, s=None, on_say=None, stop=None):
-    """Send a chat request; returns the model's text. With on_say, the answer is streamed and on_say gets
-    the spoken line as soon as it's complete, so speaking can start while the model writes the rest."""
+    """Send a chat request; returns the model's text. It's always streamed: tunnels and proxies (dev tunnels,
+    Cloudflare) cut off a request that sends nothing for about a minute, and a long answer takes longer than
+    that. With on_say, on_say gets the spoken line as soon as it's complete, so speaking can start early."""
     s = s or cfg
     try:
         if is_ollama(s):
             base = ollama_base(s["url"])
-            if on_say:
-                def pieces():
-                    for line in _stream_lines(base + "/api/chat", {**to_ollama(body), "stream": True}, s, stop):
-                        r = json.loads(line)
-                        if r.get("error"):
-                            raise RuntimeError(f"The model server said: {r['error']}")
-                        if r.get("done_reason") == "length":
-                            _cut_off(body)
-                        _speed(r)
-                        yield (r.get("message") or {}).get("content") or ""
-                return _streamed(pieces(), on_say)
-            r = request("/api/chat", to_ollama(body), {**s, "url": base})
-            if r.get("done_reason") == "length":
-                _cut_off(body)
-            _speed(r)
-            return (r.get("message") or {}).get("content") or ""
-        if on_say:
             def pieces():
-                plain = []  # some servers ignore "stream" and send one normal reply: collect it instead
-                for line in _stream_lines(s["url"].rstrip("/") + "/chat/completions", {**body, "stream": True}, s, stop):
-                    if line == "data: [DONE]":
-                        continue
-                    if line.startswith("data:"):
-                        choice = (json.loads(line[5:]).get("choices") or [{}])[0]
-                        yield (choice.get("delta") or {}).get("content") or ""
-                    else:
-                        plain.append(line)
-                if plain:
-                    choice = (json.loads("\n".join(plain)).get("choices") or [{}])[0]
-                    yield (choice.get("message") or {}).get("content") or ""
+                for line in _stream_lines(base + "/api/chat", {**to_ollama(body), "stream": True}, s, stop):
+                    r = json.loads(line)
+                    if r.get("error"):
+                        raise RuntimeError(f"The model server said: {r['error']}")
+                    if r.get("done_reason") == "length":
+                        _cut_off(body)
+                    _speed(r)
+                    yield (r.get("message") or {}).get("content") or ""
             return _streamed(pieces(), on_say)
-        r = request("/chat/completions", body, s)
-        if r["choices"][0].get("finish_reason") == "length":
-            _cut_off(body)
-        return r["choices"][0]["message"]["content"] or ""
+        def pieces():
+            plain = []  # some servers ignore "stream" and send one normal reply: collect it instead
+            for line in _stream_lines(s["url"].rstrip("/") + "/chat/completions", {**body, "stream": True}, s, stop):
+                if line == "data: [DONE]":
+                    continue
+                if line.startswith("data:"):
+                    choice = (json.loads(line[5:]).get("choices") or [{}])[0]
+                    yield (choice.get("delta") or {}).get("content") or ""
+                else:
+                    plain.append(line)
+            if plain:
+                choice = (json.loads("\n".join(plain)).get("choices") or [{}])[0]
+                yield (choice.get("message") or {}).get("content") or ""
+        return _streamed(pieces(), on_say)
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
         stripped = {k: v for k, v in body.items() if k not in OPTIONAL_PARAMS}

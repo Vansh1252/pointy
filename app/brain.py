@@ -200,6 +200,18 @@ def make_page(what):
     return html
 
 
+def fix_page(html, error):
+    """The page from make_page, fixed by the model after it crashed with `error` (once), or None."""
+    raw = llm.chat({
+        "model": settings()["model"],
+        "messages": [{"role": "user", "content": prompts.MAKE_FIX.format(error=error[:500], html=html[:60_000])}],
+        "temperature": 0.2,
+        "max_tokens": 8000,
+        "stream": False,
+    }, settings())
+    return replies.html_page(raw)
+
+
 def draw_picture(what):
     """A line drawing of `what` from the model, as svg_strokes output. Text only (no screenshot), so it's quicker."""
     t = time.perf_counter()

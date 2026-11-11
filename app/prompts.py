@@ -221,6 +221,14 @@ Rules:
 - Make it look polished: a dark background, smooth animation with requestAnimationFrame, lighting and
   soft colours for 3D, a short title in a corner. Controls and buttons must work.
 - Reply with only the HTML, no explanation."""
+MAKE_FIX = """This HTML page crashes when it opens, with this error:
+{error}
+
+Fix the cause. Use only functions that really exist in three.js r186; if you aren't sure one exists, write the
+code another way. There is no internet: import three.js only as import * as THREE from "three" and addons from
+"three/addons/...". Keep everything else the same. Reply with only the complete fixed HTML.
+
+{html}"""
 PICTURE = """Draw {what} as a simple, clean SVG line drawing (viewBox="0 0 200 200", stroke="black",
 fill="none", stroke-width 3). Use only circle, ellipse, rect, line, polyline, polygon and path. Make it clearly
 recognisable, with a few details, in at most 25 shapes. Reply with only the SVG."""

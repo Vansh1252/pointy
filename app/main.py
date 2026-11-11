@@ -180,6 +180,9 @@ def handle(kind, data):
     elif kind == "creation":  # a page the model built: the UI opens it in its own locked-down window
         send("creation", data)
         chat("dim", f"Made: {data['title']}")
+    elif kind == "creation_fixed":
+        send("creation_fixed", data)
+        chat("dim", "Fixed the page.")
     elif kind == "sketch":
         send("sketch", sketch_payload(data))
     elif kind == "sketch_part":  # this box is drawn while its sentence is spoken
@@ -440,6 +443,20 @@ def command(msg):
                               "messages": [{"role": "user", "content": "Reply with just: hello!"}]}, s).strip()[:80]
             return f"Connected in {time.perf_counter() - t:.1f} s. {s['model']} says: {reply}"
         in_background("Testing…", test)
+    elif c == "fix_creation":  # a page Pointy built crashed on opening: the UI asks for one fix
+        cid, html, error = str(msg.get("id", "")), str(msg.get("html", "")), str(msg.get("error", ""))
+        def fix():
+            bus.ui.put(("notice_quiet", "That page hit an error. Fixing it..."))
+            try:
+                fixed = brain.fix_page(html, error)
+            except Exception as e:
+                fixed = None
+                log.info("couldn't fix the page: %s", e)
+            if fixed:
+                bus.ui.put(("creation_fixed", {"id": cid, "html": fixed}))
+            else:
+                bus.ui.put(("notice_quiet", "I couldn't fix that page. Try asking again, a bit more simply."))
+        threading.Thread(target=fix, daemon=True, name="fix-page").start()
     elif c == "preview_voice":
         d, *_ = draft(msg["form"])
         mouth.speak(f"Hi, I'm {config.APP}. This is how I sound.", voice=d["voice"], rate=d["rate"])
