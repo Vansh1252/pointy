@@ -3,6 +3,7 @@ runs act-for-you loops, and runs background tasks."""
 from pathlib import Path
 from urllib.parse import urlparse
 import logging
+import re
 import threading
 import time
 
@@ -267,12 +268,20 @@ def picture(sk, intro):
     return sk
 
 
+def make_title(what):
+    """A short name from the model's description: "I'll create a 3D solar system where..." -> "3D solar system"."""
+    t = re.split(r"[.:;,]| where | that | with | which ", what, maxsplit=1)[0]
+    t = re.sub(r"^(i'?ll|i will|let me|let's|here'?s|here is)?\s*(create|build|make|show|draw)?\s*(you\s+)?(an?|the)\s+",
+               "", t.strip(), flags=re.I)
+    return (t[:1].upper() + t[1:])[:60] or "Something new"
+
+
 def make(what, intro):
     """Build the page while the intro is spoken, then open it in its own window (see ui/main.js)."""
     box = {}
     def fetch():
         try:
-            box["ok"] = brain.make_page(what)
+            box["ok"] = brain.make_page(what, stop=bus.cancel)
         except Exception:
             log.exception("couldn't make %r", what[:60])
     t = threading.Thread(target=fetch, daemon=True, name="make")
@@ -288,7 +297,7 @@ def make(what, intro):
     if not box.get("ok"):
         bus.ui.put(("notice_quiet", "I couldn't build that this time. Try asking again, a bit more simply."))
         return
-    bus.ui.put(("creation", {"title": what.split(".")[0][:60], "html": box["ok"]}))
+    bus.ui.put(("creation", {"title": make_title(what), "html": box["ok"]}))
 
 
 def present(reply, geom):
@@ -328,6 +337,11 @@ def present(reply, geom):
             if not s["say"]:
                 time.sleep(0.6)  # let a silent shape finish drawing
         bus.ui.put(("drawing_done", None))
+    for i, part in enumerate(replies.spoken_parts(reply.get("details") or "")):  # the whole written answer, read out
+        if bus.cancel.is_set():
+            return
+        bus.ui.put(("explain_part", i))  # the card highlights the paragraph being read
+        say_once(part)
     for i, st in enumerate(steps):
         if bus.cancel.is_set():
             return

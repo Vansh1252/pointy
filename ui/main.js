@@ -73,16 +73,18 @@ function toEngine(cmd) {
 }
 
 function broadcast(m) {
-  for (const w of [...overlays, notch]) if (w && !w.isDestroyed()) w.webContents.send('msg', m);
+  for (const w of [...overlays, notch, card]) if (w && !w.isDestroyed()) w.webContents.send('msg', m);
 }
 
 // The last of these, for an overlay made later (a monitor plugged in) to catch up on.
 const REPLAY = ['state', 'glance', 'fullscreen'], latest = {};
+const KEEP = [...REPLAY, 'explain'];  // the card loads after its first answer arrives
 
 function route(m) {
-  if (REPLAY.includes(m.t)) latest[m.t] = m;
+  if (KEEP.includes(m.t)) latest[m.t] = m;
   if (m.t === 'quick_menu') return showQuick(m.d);
   if (m.t === 'creation') return showCreation(m.d);
+  if (m.t === 'explain') { showCard(); setTimeout(fitCard, 150); }  // once the card has laid the answer out
   if (m.t === 'creation_fixed') return reloadCreation(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
   if (m.t === 'fullscreen') fullscreen = m.d;  // stay out of the way of games and videos
@@ -90,7 +92,7 @@ function route(m) {
     if (REST.includes(m.d) && !REST.includes(peek.state)) peek.lingerUntil = Date.now() + 2500;  // a moment to see it end
     peek.state = m.d;
   }
-  if (m.t === 'unread' || m.t === 'hint') peek.lingerUntil = Date.now() + 6000;  // "Full answer ready", "Task done"
+  if (m.t === 'hint') peek.lingerUntil = Date.now() + 6000;  // "Task done"
   if (m.t === 'glance') peek.follow = m.d.follow_up;
   if (m.t === 'pin') peek.pinned = m.d;  // the welcome tour shows it the whole time
   if (m.t === 'hello') {
@@ -284,6 +286,12 @@ const THREE_DIR = app.isPackaged ? path.join(process.resourcesPath, 'three') : p
 const IMPORTS = '<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>';
 const MAKE_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; "
   + "media-src data: blob:; font-src data:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+// Pointy's own buttons on every page: drag to move, x to close (the window has no frame).
+const CHROME = '<div style="position:fixed;top:10px;right:10px;z-index:2147483647;display:flex;gap:6px;'
+  + 'font:600 12px Segoe UI,sans-serif;color:#f6f3ea">'
+  + '<div style="-webkit-app-region:drag;cursor:move;padding:6px 12px;border-radius:9px;background:rgba(31,29,26,.82)">Move</div>'
+  + '<button onclick="window.close()" aria-label="Close" style="width:30px;border:0;border-radius:9px;cursor:pointer;'
+  + 'background:rgba(31,29,26,.82);color:#f6f3ea;font:18px Segoe UI,sans-serif">&times;</button></div>';
 const pages = new Map();  // window id -> { html, win }, while the window is open
 let made = 0, makeSession = null;
 
@@ -296,7 +304,7 @@ function creationSession() {
     if (html === undefined) return notFound();
     if (u.pathname === '/') {
       const page = /<head[^>]*>|<html[^>]*>/i.test(html) ? html.replace(/<head[^>]*>|<html[^>]*>/i, (t) => t + IMPORTS) : IMPORTS + html;
-      return new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': MAKE_CSP } });
+      return new Response(page + CHROME, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': MAKE_CSP } });
     }
     const m = u.pathname.match(/^\/three\/(build|examples\/jsm)\/([\w/.-]+\.js)$/);
     if (!m || m[2].includes('..')) return notFound();
@@ -328,11 +336,11 @@ function showCreation(d) {
   if (!d || typeof d.html !== 'string' || quitting) return;
   const id = 'c' + ++made;
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const w = Math.min(760, area.width - 48), h = Math.min(540, area.height - 48);
-  const win = new BrowserWindow({  // pinned in the bottom-right corner, above other windows, out of the way
-    x: area.x + area.width - w - 24, y: area.y + area.height - h - 24, width: w, height: h,
+  const w = Math.round(Math.min(1100, area.width * 0.7)), h = Math.round(Math.min(760, area.height * 0.75));
+  const win = new BrowserWindow({  // see-through, in the middle of the screen the user is on, above other windows
+    x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h,
     title: `Pointy made: ${String(d.title || 'something').slice(0, 60)}`, icon: path.join(__dirname, 'icon.png'),
-    alwaysOnTop: true, backgroundColor: '#101114', show: false,
+    alwaysOnTop: true, transparent: true, frame: false, hasShadow: false, resizable: false, show: false,
     webPreferences: { session: creationSession(), sandbox: true, contextIsolation: true, nodeIntegration: false,
       webviewTag: false, spellcheck: false, devTools: !app.isPackaged },
   });
@@ -351,6 +359,51 @@ function showCreation(d) {
   win.loadURL(`pointy-make://${id}/`);
 }
 
+// ---------- the answer card: a written answer, on screen beside the user's work ----------
+// Made once and kept (hidden between answers), so it's ready instantly. Left out of screenshots like the overlay.
+let card = null;
+function showCard() {
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = 460, h = Math.min(760, area.height - 48);
+  // ponytail: always the right edge; put it on the side away from what Pointy points at if it ever covers it
+  const bounds = { x: area.x + area.width - w - 16, y: area.y + 24, width: w, height: h };
+  if (!card || card.isDestroyed()) {
+    card = new BrowserWindow({
+      ...bounds, transparent: true, frame: false, resizable: false, skipTaskbar: true, hasShadow: false,
+      alwaysOnTop: true, maximizable: false, minimizable: false, fullscreenable: false, show: false,
+      title: "Pointy's answer", webPreferences: prefs,
+    });
+    card.setAlwaysOnTop(true, 'floating');
+    card.setContentProtection(true);
+    card.webContents.setWindowOpenHandler(({ url }) => {
+      try { if (['https:', 'http:'].includes(new URL(url).protocol)) shell.openExternal(url); } catch {}
+      return { action: 'deny' };
+    });
+    card.loadFile(path.join(__dirname, 'card.html'));
+    const win = card;  // the answer that opened it arrives before the page has loaded: replay it
+    win.webContents.once('did-finish-load', () => {
+      if (lastHello) win.webContents.send('msg', lastHello);
+      if (latest.explain) win.webContents.send('msg', latest.explain);
+      setTimeout(() => { fitCard(); win.showInactive(); }, 150);  // the user keeps typing in their own app
+    });
+    return;
+  }
+  card.setBounds(bounds);
+  card.showInactive();
+}
+
+// The window is only as tall as the answer: below the card it would block clicks on the user's work.
+const CARD_HEIGHT = `(() => { const c = document.querySelector('#card'); return c.querySelector('header').offsetHeight
+  + c.querySelector('#scroll').scrollHeight + c.querySelector('footer').offsetHeight + 24; })()`;
+function fitCard() {
+  if (!card || card.isDestroyed()) return;
+  card.webContents.executeJavaScript(CARD_HEIGHT).then((h) => {
+    if (card.isDestroyed()) return;
+    const b = card.getBounds(), area = screen.getDisplayMatching(b).workArea;
+    card.setBounds({ ...b, height: Math.round(Math.min(h, 760, area.height - 48)) });
+  }).catch(() => {});
+}
+
 function expand() {
   if (!notch || notch.isDestroyed()) return;
   notch.webContents.send('msg', { t: 'expand' });
@@ -361,11 +414,12 @@ const owns = (w, wc) => w && !w.isDestroyed() && w.webContents === wc;
 function pageOf(e) {
   if (owns(notch, e.sender)) return 'notch';
   if (owns(quick, e.sender)) return 'quick';
+  if (owns(card, e.sender)) return 'card';
   if (owns(setup, e.sender)) return 'setup';
   return null;
 }
-const CMDS = { quick: ['quick', 'ask'], setup: ['setup'] };
-const UIS = { notch: ['open', 'closed', 'quit'], quick: ['quick_close'], setup: ['setup_done', 'quit'] };
+const CMDS = { card: ['stop'], quick: ['quick', 'ask'], setup: ['setup'] };
+const UIS = { notch: ['open', 'closed', 'quit'], quick: ['quick_close'], card: ['card_close'], setup: ['setup_done', 'quit'] };
 
 ipcMain.on('cmd', (e, cmd) => {
   if (!cmd || typeof cmd !== 'object' || typeof cmd.cmd !== 'string') return;
@@ -386,6 +440,8 @@ ipcMain.on('ui', (e, what) => {
     notch.webContents.invalidate();
   } else if (what === 'setup_done') {
     if (setup && !setup.isDestroyed()) { setup.answered = true; setup.close(); }
+  } else if (what === 'card_close') {
+    if (card && !card.isDestroyed()) card.hide();
   } else if (what === 'quick_close') {
     if (quick && !quick.isDestroyed()) quick.hide();
   } else if (what === 'quit') {

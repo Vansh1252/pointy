@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 101 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 102 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -147,7 +147,7 @@ The model must answer with one JSON object. The exact shape is `prompts.SCHEMA`.
 ```
 
 What each field does:
-- **`say`** is spoken. **`details`** is written in the chat; when it's long, the pill says "Full answer ready: click to read". The notch never opens by itself.
+- **`say`** is spoken. **`details`** is written in the chat and shown in the answer card (`ui/card.*`), a window beside the user's work. `conversation.present` reads it aloud after `say`, one block at a time (`replies.spoken_parts`, the same blocks `ui/rich.js` renders), sending `explain_part` so the card lights the block being read. Esc, the card's close button (`cmd stop`) or a new question stops it. The notch never opens by itself.
 - **`steps`** mark things already on screen. `bbox_2d` is on a 0–1000 scale of the screenshot (the scale Qwen-VL models are trained on), and `replies.to_rect` turns it into screen pixels.
 - **`act`** is the first click, typing, key press or scroll when you ask Pointy to *do* something.
 - **`sketch`** draws something new on a card: a flow, timeline or mind map, a bar, pie or line chart, or a picture.
@@ -168,7 +168,8 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 **Make me something** (`conversation.make`, `brain.make_page`, `showCreation` in `ui/main.js`)
 - The answer's `make` field describes what to build in a few sentences. `replies.only_what_was_asked` drops it unless the question asks to make, build, show or animate something (`MAKE_WORDS`), so a web page can't start a build.
 - While the intro is spoken, `brain.make_page` asks the model (text only, up to 8000 tokens, `prompts.MAKE`) for one self-contained HTML page; `replies.html_page` cuts it out of the reply. No page: Pointy says it couldn't build it.
-- The UI opens it in its own window, bottom-right and always on top. Esc closes it.
+- The UI floats it see-through in the middle of the screen (a transparent, frameless window, always on top), with Pointy's own Move and close buttons added to the page. Esc closes it. Esc while it's being built hangs up on the model.
+- A page that crashes on opening (`Uncaught` in its console) goes back to the model once (`cmd fix_creation`, `brain.fix_page`) and the window reloads with the fix. CDN links to three.js are pointed at the bundled copy.
 - **It's untrusted code, so it's locked down:** its own in-memory session, sandboxed, no preload (it can't reach the engine or other windows), every permission refused. It loads from `pointy-make://<id>/`, a protocol that serves only that page and the bundled three.js (`ui/node_modules/three`, pinned); every other request is cancelled, and a CSP sets `connect-src 'none'`. An import map lets the page `import * as THREE from "three"` and `three/addons/...`.
 
 **Act for you** (`conversation.act_loop`, `hands.perform`)
@@ -287,7 +288,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 101 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 102 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,

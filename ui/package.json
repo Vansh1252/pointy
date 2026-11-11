@@ -30,6 +30,8 @@
       "overlay.js",
       "quick.js",
       "setup.js",
+      "card.js",
+      "rich.js",
       "icon.png",
       "package.json"
     ],

@@ -604,7 +604,7 @@ def test_every_engine_event_reaches_the_ui_as_json():
         bus.cancel.clear()
     kinds = {m["t"] for m in sent}
     assert {"labels"} <= {m["t"] for m in sent}
-    assert {"say", "chat", "sketch", "reveal", "linger", "drawing", "link", "hint", "unread", "memory", "escape"} <= kinds
+    assert {"say", "chat", "sketch", "reveal", "linger", "drawing", "link", "hint", "explain", "memory", "escape"} <= kinds
     step = next(m["d"] for m in sent if m["t"] == "say" and m["d"]["label"] == "1. A")
     assert step["ink"] and step["target"] == step["ink"][0][0]  # flies to where the pen starts, then draws
     assert not any(m["t"] == "say" and m["d"]["text"] == "Here." and m["d"]["sticky"] is False for m in sent)  # said early: not twice
@@ -1578,24 +1578,42 @@ def test_make_builds_a_page_while_the_intro_is_spoken():
     assert replies.html_page("Sure!\n```html\n" + page + "\n```") == page and replies.html_page("no page here") is None
     spoken, real = [], (conversation.say_once, brain.make_page)
     conversation.say_once = spoken.append
-    brain.make_page = lambda what: page
+    brain.make_page = lambda what, stop=None: page
     try:
         drain(); bus.cancel.clear()
         conversation.present(reply, GEOM)
-        brain.make_page = lambda what: None  # the model didn't write a page: say so, open nothing
+        brain.make_page = lambda what, stop=None: None  # the model didn't write a page: say so, open nothing
         conversation.present(reply, GEOM)
     finally:
         conversation.say_once, brain.make_page = real
     msgs = drain()
     made = [d for k, d in msgs if k == "creation"]
     assert spoken[0] == "Here's a solar system." and len(made) == 1 and made[0]["html"] == page
-    assert made[0]["title"] == "A 3D solar system with orbiting planets"
+    assert made[0]["title"] == "3D solar system"
     assert any(k == "notice_quiet" and "couldn't build" in d for k, d in msgs)
 
 def test_make_only_when_asked():
     r = {"act": {"action": "none"}, "task": "", "watch": "", "make": "A spinning cube."}
     assert replies.only_what_was_asked(dict(r), "make me a spinning 3D cube")["make"]
     assert not replies.only_what_was_asked(dict(r), "what is on this page?")["make"]  # a page can't trigger a build
+
+def test_the_whole_answer_is_read_out_in_card_order():
+    details = "## How it works\n\nPyTorch builds the graph as it runs.\n- **Research**: new models\n1. `torch.nn` layers"
+    assert replies.spoken_parts(details) == ["How it works", "PyTorch builds the graph as it runs.",
+                                             "Research: new models", "torch.nn layers"]
+    reply = replies.parse_reply(json.dumps({"say": "It's PyTorch.", "steps": [], "details": details}))
+    spoken, real = [], conversation.say_once
+    conversation.say_once = spoken.append
+    try:
+        drain(); bus.cancel.clear()
+        conversation.present(reply, GEOM)
+    finally:
+        conversation.say_once = real
+    msgs = drain()
+    assert spoken == ["It's PyTorch.", *replies.spoken_parts(details)]
+    assert [d for k, d in msgs if k == "explain_part"] == [0, 1, 2, 3]  # the card lights each block as it's read
+    assert conversation.make_title("I'll create a 3D interactive solar system where planets orbit") == "3D interactive solar system"
+    assert conversation.make_title("A focus timer: 25 minutes") == "Focus timer"
 
 if __name__ == "__main__":
     conversation.start_worker()

@@ -8,17 +8,15 @@ const STATUS = { idle: 'Ready', listening: 'Listening', dictating: 'Dictating', 
 const DOT = { idle: '#f5b700', listening: '#ff6b5e', dictating: '#ff6b5e', thinking: '#f5b700',
   acting: '#f5b700', searching: '#f5b700', paused: '#8a93a6', teaching: '#4fd1c5' };
 const BUSY = ['thinking', 'acting', 'searching'];
-const S = { state: 'idle', open: false, unread: false, taskHint: null, glance: null, level: 0, input: 0,
+const S = { state: 'idle', open: false, taskHint: null, glance: null, level: 0, input: 0,
   cfg: null, providers: {}, explain: 'Ctrl + Shift + Space', closing: null, tab: 'chat', meter: 0 };
 
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const short = (s, n) => { s = s.replace(/\.$/, ''); return s.length <= n ? s : s.slice(0, n - 1).trimEnd() + '…'; };
 const keys = (combo) => combo.split('+').map((k) => `<kbd>${esc(k.trim())}</kbd>`).join('');
 
 // ---------- opening and closing: the window grows first, then the pill morphs into the panel ----------
 function open(tab) {
   showTab(tab || S.tab);
-  S.unread = false;
   S.taskHint = null;  // seen: the panel shows the task's own messages
   updateHint();
   clearTimeout(S.closing);
@@ -100,8 +98,7 @@ function setState(s) {
 function updateHint() {
   let text, hot = true;
   const g = S.glance || {};
-  if (S.unread) text = 'Full answer ready: click to read';
-  else if (g.follow_up) text = 'Still listening: ask a follow-up';
+  if (g.follow_up) text = 'Still listening: ask a follow-up';
   else if (g.watching) text = 'Watching: ' + short(g.watching, 26);
   else if (S.taskHint) text = S.taskHint;
   else if (g.reminder) { text = `${g.reminder.when}  ${short(g.reminder.text, 22)}`; hot = false; }
@@ -146,27 +143,6 @@ function drawLive(t) {  // sound bars while listening, a wave of dots while thin
 
 // ---------- chat ----------
 const log = $('#log');
-function inline(s) {
-  return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(https?:\/\/[^\s<)]+)/g, '<a href="$1" target="_blank">$1</a>');
-}
-function rich(text) {  // paragraphs, bullet and numbered lists, **bold**, `code`, links
-  const out = [];
-  let list = null;
-  for (const raw of String(text).split('\n')) {
-    const line = raw.trim(), b = line.match(/^[-*•]\s+(.*)/), n = line.match(/^\d+[.)]\s+(.*)/);
-    if (b || n) {
-      const tag = b ? 'ul' : 'ol';
-      if (!list || list.tag !== tag) out.push(list = { tag, items: [] });
-      list.items.push(inline((b || n)[1]));
-      continue;
-    }
-    list = null;
-    if (line) out.push(`<p>${inline(line)}</p>`);
-  }
-  return out.map((x) => (typeof x === 'string' ? x : `<${x.tag}>${x.items.map((i) => `<li>${i}</li>`).join('')}</${x.tag}>`)).join('');
-}
-
 // ---------- history: day separators, and search ----------
 let lastDay = null;
 function dayLabel(day) {
@@ -444,7 +420,6 @@ P.on((m) => {
       clearTimeout(hintTimer);
       hintTimer = setTimeout(() => { S.taskHint = null; updateHint(); }, 60000);  // old news after a minute
       break;
-    case 'unread': if (!S.open) { S.unread = true; updateHint(); } break;
     case 'level': S.level = d[0]; S.input = d[1]; break;
     case 'expand': open('chat'); break;
     case 'open_tab': open(d); break;

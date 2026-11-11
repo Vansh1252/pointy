@@ -304,6 +304,17 @@ def to_rect(box, geom):
     return (left + x1 / 1000 * w, top + y1 / 1000 * h, left + x2 / 1000 * w, top + y2 / 1000 * h)
 
 
+def spoken_parts(details):
+    """The written answer as lines to read aloud, one per paragraph, heading or list item: the same blocks, in the
+    same order, as the answer card shows (ui/rich.js), so the card can highlight the one being read."""
+    parts = []
+    for line in details.split("\n"):
+        line = re.sub(r"^(#{1,4}|[-*\u2022]|\d+[.)])\s+", "", line.strip())
+        if line:
+            parts.append(line.replace("**", "").replace("`", ""))
+    return parts
+
+
 def answer_text(reply):
     """The whole answer as plain text, for the chat log and the conversation history."""
     lines = [reply["say"]] if reply["say"] else []

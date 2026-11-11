@@ -183,6 +183,8 @@ def handle(kind, data):
     elif kind == "creation_fixed":
         send("creation_fixed", data)
         chat("dim", "Fixed the page.")
+    elif kind == "explain_part":
+        send("explain_part", data)
     elif kind == "sketch":
         send("sketch", sketch_payload(data))
     elif kind == "sketch_part":  # this box is drawn while its sentence is spoken
@@ -222,8 +224,9 @@ def handle(kind, data):
         send("clear", "now")
         send("state", bus.rest_state())
         chat("pointy", replies.answer_text(data))
-        if len(data["details"]) > 280:  # a real written explanation: say it's there, don't pop it open
-            send("unread", None)
+        if data["details"]:  # a written explanation: on screen in a card, read out after the first line
+            send("explain", {"say": data["say"], "details": data["details"],
+                             "steps": [st["say"] for st in data["steps"] if st["say"]]})
         already = replies.same_line(last_said[0], data["say"])
         if data["say"] and not already:
             say(data["say"], sticky=bool(data["steps"]))
@@ -443,6 +446,8 @@ def command(msg):
                               "messages": [{"role": "user", "content": "Reply with just: hello!"}]}, s).strip()[:80]
             return f"Connected in {time.perf_counter() - t:.1f} s. {s['model']} says: {reply}"
         in_background("Testing…", test)
+    elif c == "stop":  # the answer card was closed: stop reading it out, the same as Esc
+        bus.ui.put(("escape", None))
     elif c == "fix_creation":  # a page Pointy built crashed on opening: the UI asks for one fix
         cid, html, error = str(msg.get("id", "")), str(msg.get("html", "")), str(msg.get("error", ""))
         def fix():

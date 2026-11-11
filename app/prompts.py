@@ -129,7 +129,8 @@ Never type passwords or payment details, and never act unless the user asked you
   carries on, and reports back. "say" tells them you're on it. Otherwise "".
 - "make": when the user asks you to make, build or show something live that moves or they can use: a 3D
   scene or model, an animation, a simulation, a little game, or a small tool (a timer, a converter, a
-  checklist, a calculator). Describe it fully in two to four sentences: what it shows, how it moves, what the
+  checklist, a calculator). Start with what it is ("A 3D solar system: ..."), then describe it fully in two to
+  four sentences: what it shows, how it moves, what the
   user can click or type, and the colours. Pointy builds it and opens it in its own window. "say" tells them
   it's coming ("Here's a spinning solar system."). Still pictures and charts go in "sketch", files in "task".
   Otherwise ""."""
@@ -218,8 +219,12 @@ Rules:
   "three/addons/..." (for example import {{ OrbitControls }} from "three/addons/controls/OrbitControls.js").
   No other imports, fonts, images or network requests. Use three.js only for 3D; plain HTML, CSS, canvas or
   SVG for everything else.
-- Make it look polished: a dark background, smooth animation with requestAnimationFrame, lighting and
-  soft colours for 3D, a short title in a corner. Controls and buttons must work.
+- It floats see-through over the user's screen: keep html and body transparent (background: transparent), and
+  for three.js use new THREE.WebGLRenderer({{ alpha: true, antialias: true }}) with no scene.background. Put
+  text and controls on small dark rounded panels so they stay readable over anything. Leave the top-right
+  corner (140 x 48 px) empty: Pointy's move and close buttons sit there.
+- Make it look polished: smooth animation with requestAnimationFrame, lighting and soft colours for 3D, a
+  short title in the top-left. Controls and buttons must work.
 - Reply with only the HTML, no explanation."""
 MAKE_FIX = """This HTML page crashes when it opens, with this error:
 {error}
