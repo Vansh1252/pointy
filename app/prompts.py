@@ -223,9 +223,15 @@ Rules:
   for three.js use new THREE.WebGLRenderer({{ alpha: true, antialias: true }}) with no scene.background. Put
   text and controls on small dark rounded panels so they stay readable over anything. Leave the top-right
   corner (140 x 48 px) empty: Pointy's move and close buttons sit there.
-- Write it in steps, and start each step with a comment naming it in a few plain words, as the first line of
-  that part of the CSS or script: /* Step: Panels */ or // Step: Starfield. Use 3 to 8 steps, in the order
-  you write them (the user watches these tick off while you write).
+- Build it in 3 to 8 steps that the user watches appear on screen one by one while you write. Put the <style>
+  and the HTML markup first. Then write each step as its own <script type="module">, starting with a comment
+  naming it in a few plain words (// Step: The sun). Every step adds something the user can see, in a natural
+  order: for a solar system, the scene, then the sun, then the planets, then their orbits, then the controls.
+- Scripts don't share variables, so share through window. The first step creates window.scene,
+  window.camera, window.renderer and a list window.updates = [], and starts the animation loop, which calls
+  every function in window.updates and then renders. Every later step imports what it needs from three.js
+  itself, adds its objects to window.scene, and pushes its own animation into window.updates. Pages without
+  3D share the same way, through window.
 - Make it look polished: smooth animation with requestAnimationFrame, lighting and soft colours for 3D, a
   short title in the top-left. Controls and buttons must work.
 - Reply with only the HTML, no explanation."""

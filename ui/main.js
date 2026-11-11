@@ -83,8 +83,10 @@ const KEEP = [...REPLAY, 'explain', 'build'];  // the card loads after its first
 function route(m) {
   if (KEEP.includes(m.t)) latest[m.t] = { ...m, at: Date.now() };
   if (m.t === 'quick_menu') return showQuick(m.d);
-  if (m.t === 'creation') return showCreation(m.d);
-  if (m.t === 'explain' || (m.t === 'build' && !m.d.chars)) { showCard(); setTimeout(fitCard, 150); }  // once the card has laid the answer out
+  if (m.t === 'creation') return live ? finishLive(m.d) : showCreation(m.d);
+  if (m.t === 'explain' || (m.t === 'build' && !m.d.chars)) { showCard(); setTimeout(fitCard, 150); }
+  if (m.t === 'build') liveBuild(m.d);
+  if (m.t === 'escape' && live) closeLive();  // Esc stopped the build  // once the card has laid the answer out
   if (m.t === 'creation_fixed') return reloadCreation(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
   if (m.t === 'fullscreen') fullscreen = m.d;  // stay out of the way of games and videos
@@ -329,34 +331,105 @@ function reloadCreation(d) {
   const p = d && pages.get(d.id);
   if (!p || typeof d.html !== 'string' || p.win.isDestroyed()) return;
   p.html = withoutImportMaps(d.html);
+  p.added = Infinity;  // the reloaded page is whole
   p.win.webContents.reload();
 }
 
 function showCreation(d) {
-  if (!d || typeof d.html !== 'string' || quitting) return;
+  if (d && typeof d.html === 'string') openCreation(d.title, withoutImportMaps(d.html), false);
+}
+
+// ---------- building live: the page appears on screen while it's written ----------
+// The model writes the page as steps, one <script> each (prompts.MAKE). Once the styles and markup before the first
+// script have arrived the window opens with them, and each script runs in the page as soon as it's complete, so
+// the user watches the sun appear, then the planets, instead of waiting a minute for the whole page.
+let live = null;  // the window id of the page being built
+
+function splitPage(text) {
+  const at = text.search(/<script\b/i);
+  if (at < 0) return null;  // still writing the styles and markup
+  const scripts = [];
+  for (const m of text.slice(at).matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    if (!/importmap/i.test(m[1])) scripts.push({ module: /module/i.test(m[1]), code: m[2] });
+  }
+  return { head: text.slice(0, at), scripts };
+}
+
+function addSteps(p) {  // run the steps that are complete and haven't run yet, in order
+  if (!p.ready || !p.parts || p.win.isDestroyed()) return;
+  for (const s of p.parts.scripts.slice(p.added)) {
+    p.win.webContents.executeJavaScript(`{ const s = document.createElement('script');${s.module ? " s.type = 'module';" : ''}
+      s.textContent = ${JSON.stringify(s.code)}; document.body.appendChild(s); }`).catch(() => {});
+  }
+  p.added = p.parts.scripts.length;
+}
+
+function liveBuild(d) {
+  if (d.failed) return closeLive();
+  if (typeof d.html !== 'string' || d.done) return;  // done: the page itself follows as 'creation'
+  const parts = splitPage(withoutImportMaps(d.html));
+  if (!parts) return;
+  if (!live) live = openCreation(d.title, parts.head, true);
+  const p = pages.get(live);
+  if (!p) { live = null; return; }  // the user closed it while it was being built
+  p.parts = parts;
+  addSteps(p);
+}
+
+function finishLive(d) {
+  const p = pages.get(live);
+  live = null;
+  if (!p || typeof d.html !== 'string') return showCreation(d);
+  p.html = withoutImportMaps(d.html);  // the whole page, for a reload after a fix
+  p.parts = splitPage(p.html) || p.parts;
+  addSteps(p);
+  p.building = false;
+  if (p.error) p.askFix(p.error);  // a step crashed while it was being built
+}
+
+function closeLive() {
+  const p = live && pages.get(live);
+  live = null;
+  if (p && !p.win.isDestroyed()) p.win.close();
+}
+
+function openCreation(title, html, building) {
+  if (quitting) return null;
   const id = 'c' + ++made;
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const w = Math.round(Math.min(1100, area.width * 0.7)), h = Math.round(Math.min(760, area.height * 0.75));
-  const win = new BrowserWindow({  // see-through, in the middle of the screen the user is on, above other windows
-    x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h,
-    title: `Pointy made: ${String(d.title || 'something').slice(0, 60)}`, icon: path.join(__dirname, 'icon.png'),
+  // see-through, above other windows, in the space left of the answer card (which shows the build's steps)
+  const room = area.width - 460 - 72;
+  const w = Math.round(Math.min(1100, room)), h = Math.round(Math.min(760, area.height * 0.75));
+  const win = new BrowserWindow({
+    x: Math.round(area.x + 24 + (room - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h,
+    title: `Pointy made: ${String(title || 'something').slice(0, 60)}`, icon: path.join(__dirname, 'icon.png'),
     alwaysOnTop: true, transparent: true, frame: false, hasShadow: false, resizable: false, show: false,
     webPreferences: { session: creationSession(), sandbox: true, contextIsolation: true, nodeIntegration: false,
       webviewTag: false, spellcheck: false, devTools: !app.isPackaged },
   });
   win.removeMenu();
   win.webContents.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'Escape') win.close(); });
-  pages.set(id, { html: withoutImportMaps(d.html), win });
-  // A 12B model often calls a three.js function that doesn't exist. The first crash goes back to the model once.
+  // A 12B model often calls a three.js function that doesn't exist. The first crash goes back to the model once
+  // (a crash while it's still being built waits for the whole page).
   let asked = false;
-  win.webContents.on('console-message', (e) => {
-    if (asked || e.level !== 'error' || !/^Uncaught/.test(e.message) || !pages.has(id)) return;
+  // added: steps already in the page (a whole page has them all; a live one starts with none)
+  const p = { html, win, building, added: building ? 0 : Infinity, ready: false, error: null };
+  p.askFix = (error) => {
+    if (asked) return;
     asked = true;
-    toEngine({ cmd: 'fix_creation', id, html: pages.get(id).html, error: `${e.message} (line ${e.lineNumber})` });
+    toEngine({ cmd: 'fix_creation', id, html: p.html, error });
+  };
+  pages.set(id, p);
+  win.webContents.on('console-message', (e) => {
+    if (e.level !== 'error' || !/^Uncaught/.test(e.message) || !pages.has(id)) return;
+    const error = `${e.message} (line ${e.lineNumber})`;
+    if (p.building) p.error = p.error || error; else p.askFix(error);
   });
+  win.webContents.on('did-finish-load', () => { p.ready = true; addSteps(p); });
   win.on('closed', () => pages.delete(id));
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => (building ? win.showInactive() : win.show()));
   win.loadURL(`pointy-make://${id}/`);
+  return id;
 }
 
 // ---------- the answer card: a written answer, on screen beside the user's work ----------

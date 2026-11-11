@@ -10,12 +10,12 @@ function mode(build) {
   $('#kind').textContent = build ? 'Pointy is building' : 'Pointy explains';
   $('#build').hidden = !build;
   $('#details').hidden = build;
-  $('#foot').textContent = build ? 'Esc stops building. It opens on your screen when it\'s done.'
+  $('#foot').textContent = build ? 'Esc stops building.'
     : 'Esc stops reading and closes it. Ask a follow-up any time.';
   if (!build && building) { clearInterval(building.timer); building = null; }
 }
 
-// A page being written: its steps tick off (the model names each one in a comment) and the code scrolls in.
+// A page being written: its steps tick off (the model names each one) as each appears on the user's screen.
 function build(d) {
   if (!building) {
     mode(true);
@@ -31,18 +31,17 @@ function build(d) {
     const state = d.done || i < steps.length - 1 ? 'ok' : d.failed ? '' : 'now';
     return `<li class="${state}">${esc(s)}</li>`;
   }).join('');
-  $('#code').textContent = d.tail.split('\n').slice(-14).join('\n');
   meta();
   if (d.done || d.failed) {
     clearInterval(building.timer);
-    setTimeout(() => { if (building && building.chars === d.chars) { hide(); mode(false); } }, d.done ? 1600 : 4000);
+    setTimeout(() => { if (building && building.chars === d.chars) { hide(); mode(false); } }, d.done ? 2500 : 4000);
   }
 }
 
 function meta() {
   if (!building) return;
   const secs = Math.round((Date.now() - building.started) / 1000);
-  $('#build-meta').textContent = `${building.chars.toLocaleString()} characters written in ${secs} s`;
+  $('#build-meta').textContent = `Watch it appear on your screen. ${secs} s so far.`;
 }
 
 function show(d) {

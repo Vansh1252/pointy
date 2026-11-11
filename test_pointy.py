@@ -1591,6 +1591,8 @@ def test_make_builds_a_page_while_the_intro_is_spoken():
         build = [d for k, d in drain() if k == "build"]  # the card shows it being written, then done
         assert build[0]["chars"] == 0 and build[-1]["done"] and build[-1]["title"] == "3D solar system"
         assert ["Panels", "Orbits"] in [b["steps"] for b in build]
+        half = conversation.build_progress("x", "Sure!\n```html\n<!doctype html><script>// Step: The")
+        assert half["steps"] == [] and half["html"].startswith("<!doctype")  # no half names, no ``` on screen
         bus.ui.put(("creation", {"title": "3D solar system", "html": page}))  # put back what drain() took
         brain.make_page = lambda what, stop=None, on_text=None: None  # the model didn't write a page: say so, open nothing
         conversation.present(reply, GEOM)

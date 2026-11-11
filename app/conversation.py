@@ -277,14 +277,18 @@ def make_title(what):
     return (t[:1].upper() + t[1:])[:60] or "Something new"
 
 
-BUILD_STEP = re.compile(r"(?://|/\*)\s*Step\s*\d*\s*[:.-]\s*([^\n*]{2,50})", re.I)
+# A step's name counts once its line is finished, so a half-written "// Step: The" never shows.
+BUILD_STEP = re.compile(r"(?://|/\*)\s*Step\s*\d*\s*[:.-]\s*([^\n*]{2,50}?)\s*(?:\*/|\n)", re.I)
+PAGE_START = re.compile(r"<!doctype html|<html", re.I)
 BUILD_EVERY = 0.25  # seconds between progress updates: enough to look live, few enough not to flood the UI
 
 
 def build_progress(title, text, done=False):
-    """What the card shows while a page is written: its steps so far, and the last lines of code."""
+    """A page being written: its steps so far (for the card) and the page so far (the UI runs each step as soon
+    as it's complete, so the user watches it appear)."""
     steps = [m.strip(" -:") for m in BUILD_STEP.findall(text)]
-    return {"title": title, "steps": steps, "tail": text[-700:], "chars": len(text), "done": done}
+    start = PAGE_START.search(text)  # models often open with ```html or a sentence: that isn't the page
+    return {"title": title, "steps": steps, "html": text[start.start():] if start else "", "chars": len(text), "done": done}
 
 
 def make(what, intro):
