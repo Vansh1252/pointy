@@ -263,6 +263,37 @@ def test_act_loop_does_actions_until_done():
     summary = [d for k, d in events if k == "act_end"][0][0]
     assert summary.startswith("Dark mode is on.") and "2 actions" in summary
 
+def test_asked_to_click_or_play_but_only_pointed_it_clicks():
+    def reply():
+        return replies.parse_reply(json.dumps({"say": "I'll click the first video.", "steps": [
+            {"say": "", "mark": "circle", "label": "First video", "bbox_2d": [100, 200, 300, 400]}]}))
+    r = replies.only_what_was_asked(reply(), "click on the first music so I can listen")
+    assert r["act"]["action"] == "click" and r["act"]["box"] == (100, 200, 300, 400) and r["steps"] == []
+    assert replies.only_what_was_asked(reply(), "play the first song")["act"]["action"] == "click"
+    for q in ("where do I click to play it?", "what's on my screen?"):  # asking how, or not asking: just point
+        r = replies.only_what_was_asked(reply(), q)
+        assert r["act"]["action"] == "none" and r["steps"]
+    assert replies.only_what_was_asked(reply(), "click it", may_act=False)["act"]["action"] == "none"
+
+def test_act_loop_waits_for_a_page_still_loading():
+    did, nexts = [], iter([({"action": "stuck", "box": None, "text": "", "label": "", "say": "waiting for page"}, GEOM),
+                           ({"action": "click", "box": (0, 0, 10, 10), "text": "", "label": "First video", "say": ""}, GEOM),
+                           ({"action": "done", "box": None, "text": "", "label": "", "say": "Playing it."}, GEOM)])
+    real = hands.perform, brain.ask_next, conversation.wait_for_go, time.sleep
+    hands.perform = lambda act, rect: did.append(act["action"])
+    brain.ask_next = lambda task, done: next(nexts)
+    conversation.wait_for_go = lambda at, confirm=True: True
+    time.sleep = lambda s: None
+    try:
+        first = replies.parse_reply(json.dumps({"say": "Sure.", "steps": [], "act": {
+            "action": "open", "bbox_2d": [], "text": "youtube.com/results?search_query=khat", "label": ""}}))
+        drain(); bus.cancel.clear(); bus.history.clear()
+        conversation.act_loop("play khat", first, GEOM)
+    finally:
+        hands.perform, brain.ask_next, conversation.wait_for_go, time.sleep = real
+    assert did == ["open", "click"]
+    assert [d for k, d in drain() if k == "act_end"][0][0].startswith("Playing it.")
+
 def test_act_loop_stops_when_refused():
     real = hands.perform, conversation.wait_for_go
     did = []

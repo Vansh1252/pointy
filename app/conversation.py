@@ -31,6 +31,7 @@ from .config import cfg
 
 log = logging.getLogger("pointy")
 MAX_ACTIONS = 12  # per task, so a confused model can't click around forever
+LOAD_WAITS = 3  # a "stuck" right after an action is often a page still loading: look again this many times
 WATCH_EVERY, WATCH_FOR = 8.0, 2 * 3600  # watch mode: seconds between looks, and when to give up
 watching = bus.watching
 early = {"text": None, "handle": None}  # the spoken line, if speaking already started while streaming
@@ -101,11 +102,21 @@ def act_loop(task, reply, geom):
     bus.ui.put(("state", "acting"))
     if reply["say"] and not replies.same_line(early["text"], reply["say"]):
         mouth.speak(reply["say"])
-    ending = None
+    ending, waits = None, 0
     for _ in range(MAX_ACTIONS):
         if bus.cancel.is_set():
             ending = "Stopped."
             break
+        if act["action"] == "stuck" and done and waits < LOAD_WAITS:  # often just a page still loading: look again
+            waits += 1
+            time.sleep(2)
+            result = run_cancellable(lambda: brain.ask_next(task, done))
+            if result is None:
+                ending = "Stopped."
+                break
+            act, geom = result
+            log.info("next action, after waiting: %s %r", act["action"], act["label"] or act["text"])
+            continue
         if act["action"] in ("done", "stuck", "none"):
             ending = act["say"] or ("Done." if act["action"] == "done" else
                                     "I'm not sure how to go on from here. Can you take it from here?")

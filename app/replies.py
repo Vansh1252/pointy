@@ -218,6 +218,20 @@ ACT_WORDS = re.compile(r"\b(open|go to|goto|visit|navigate|launch|start|run|clic
 MEMORY_WORDS = re.compile(r"\bremember|\bforget|\bkeep in mind|\bnote that|\bmy [\w ]{1,30}? (is|are|was)\b|\bi(?: am|['’]m)\b|"
                           r"\bi (like|love|prefer|hate|work|live|use|have|need)\b|\bcall me\b", re.I)
 NOT_ACTING = "I can do that for you. Just ask me to, in your own words."
+# "Click the first video" / "play it": small models often answer "I'll click it" but only circle it. These words
+# mean do it, unless the user is asking how or where ("where do I click?").
+CLICK_WORDS = re.compile(r"\b(click|tap|play|press)\b", re.I)
+HOW_WORDS = re.compile(r"\b(how|where|which|what|show me)\b", re.I)
+
+
+def pointing_meant_clicking(reply, question):
+    """Asked to click or play something, the model pointed at it instead: click what it pointed at."""
+    if (reply.get("act") or {}).get("action") != "none" or not CLICK_WORDS.search(question) or HOW_WORDS.search(question):
+        return
+    step = next((s for s in reply.get("steps") or [] if s.get("box")), None)
+    if step:
+        reply["act"] = {"action": "click", "box": step["box"], "text": "", "label": step["label"], "say": ""}
+        reply["steps"] = []
 
 
 def only_what_was_asked(reply, question, may_act=True):
@@ -225,6 +239,8 @@ def only_what_was_asked(reply, question, may_act=True):
     Doing something now ("act") rules out a watch, a task and a web lookup; a reminder rules out a watch.
     may_act=False (quick actions on selected text): the words are Pointy's own canned ones and the text is someone
     else's, so nothing in it may make Pointy act."""
+    if may_act:
+        pointing_meant_clicking(reply, question)
     if (reply.get("act") or {}).get("action") in prompts.ACTIONS and not (may_act and ACT_WORDS.search(question)):
         reply["act"] = parse_act(None)
         if may_act:  # its line was about doing it ("Opening it now"), which isn't happening
