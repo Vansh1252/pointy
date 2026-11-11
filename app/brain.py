@@ -184,7 +184,7 @@ def check_watch(until, b64):
     return r.get("happened") is True, replies.clean(r.get("say"), 200)
 
 
-def make_page(what, stop=None):
+def make_page(what, stop=None, on_text=None):
     """A self-contained HTML page (3D scene, animation or small tool) built by the model, or None if it didn't
     write one. Text only, like draw_picture. The UI shows it in a locked-down window (see ui/main.js)."""
     t = time.perf_counter()
@@ -194,7 +194,7 @@ def make_page(what, stop=None):
         "temperature": 0.3,
         "max_tokens": 8000,  # a full three.js scene is 2-5k tokens
         "stream": False,
-    }, settings(), stop=stop)  # Esc hangs up, so the server isn't kept busy writing a page nobody will see
+    }, settings(), stop=stop, on_text=on_text)  # Esc hangs up, so the server isn't kept busy writing a page nobody will see
     html = replies.html_page(raw)
     log.info("made %r (%s chars) in %.1fs", what[:60], len(html or ""), time.perf_counter() - t)
     return html

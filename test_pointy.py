@@ -1579,11 +1579,20 @@ def test_make_builds_a_page_while_the_intro_is_spoken():
     assert replies.html_page("Sure!\n```html\n" + page + "\n```") == page and replies.html_page("no page here") is None
     spoken, real = [], (conversation.say_once, brain.make_page)
     conversation.say_once = spoken.append
-    brain.make_page = lambda what, stop=None: page
+    def writes(what, stop=None, on_text=None):  # streams two steps, then the page
+        on_text("<style>/* Step: Panels */")
+        time.sleep(conversation.BUILD_EVERY)
+        on_text("<style>/* Step: Panels */</style><script>// Step: Orbits\n")
+        return page
+    brain.make_page = writes
     try:
         drain(); bus.cancel.clear()
         conversation.present(reply, GEOM)
-        brain.make_page = lambda what, stop=None: None  # the model didn't write a page: say so, open nothing
+        build = [d for k, d in drain() if k == "build"]  # the card shows it being written, then done
+        assert build[0]["chars"] == 0 and build[-1]["done"] and build[-1]["title"] == "3D solar system"
+        assert ["Panels", "Orbits"] in [b["steps"] for b in build]
+        bus.ui.put(("creation", {"title": "3D solar system", "html": page}))  # put back what drain() took
+        brain.make_page = lambda what, stop=None, on_text=None: None  # the model didn't write a page: say so, open nothing
         conversation.present(reply, GEOM)
     finally:
         conversation.say_once, brain.make_page = real

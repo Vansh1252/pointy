@@ -223,6 +223,9 @@ Rules:
   for three.js use new THREE.WebGLRenderer({{ alpha: true, antialias: true }}) with no scene.background. Put
   text and controls on small dark rounded panels so they stay readable over anything. Leave the top-right
   corner (140 x 48 px) empty: Pointy's move and close buttons sit there.
+- Write it in steps, and start each step with a comment naming it in a few plain words, as the first line of
+  that part of the CSS or script: /* Step: Panels */ or // Step: Starfield. Use 3 to 8 steps, in the order
+  you write them (the user watches these tick off while you write).
 - Make it look polished: smooth animation with requestAnimationFrame, lighting and soft colours for 3D, a
   short title in the top-left. Controls and buttons must work.
 - Reply with only the HTML, no explanation."""

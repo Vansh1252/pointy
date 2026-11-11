@@ -183,6 +183,8 @@ def handle(kind, data):
     elif kind == "creation_fixed":
         send("creation_fixed", data)
         chat("dim", "Fixed the page.")
+    elif kind == "build":  # a page being written: the card shows it live
+        send("build", data)
     elif kind == "explain_part":
         send("explain_part", data)
     elif kind == "sketch":

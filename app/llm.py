@@ -98,11 +98,14 @@ def _stream_lines(url, payload, s, stop=None):
         raise RuntimeError(f"Can't reach {s['url']}. Is the server running? ({e.reason})") from None
 
 
-def _streamed(chunks, on_say):
-    """Join streamed text; call on_say(text) once, the moment the "say" value is complete."""
+def _streamed(chunks, on_say, on_text=None):
+    """Join streamed text; call on_say(text) once, the moment the "say" value is complete, and on_text(text so far)
+    after every piece."""
     text, said = "", on_say is None
     for piece in chunks:
         text += piece
+        if on_text and piece:
+            on_text(text)
         if not said:
             m = replies.SAY_DONE.search(text)
             if m:
@@ -128,7 +131,7 @@ def _cut_off(body):
         log.warning("the answer hit its length limit and was cut off")
 
 
-def chat(body, s=None, on_say=None, stop=None):
+def chat(body, s=None, on_say=None, stop=None, on_text=None):
     """Send a chat request; returns the model's text. It's always streamed: tunnels and proxies (dev tunnels,
     Cloudflare) cut off a request that sends nothing for about a minute, and a long answer takes longer than
     that. With on_say, on_say gets the spoken line as soon as it's complete, so speaking can start early."""
@@ -145,7 +148,7 @@ def chat(body, s=None, on_say=None, stop=None):
                         _cut_off(body)
                     _speed(r)
                     yield (r.get("message") or {}).get("content") or ""
-            return _streamed(pieces(), on_say)
+            return _streamed(pieces(), on_say, on_text)
         def pieces():
             plain = []  # some servers ignore "stream" and send one normal reply: collect it instead
             for line in _stream_lines(s["url"].rstrip("/") + "/chat/completions", {**body, "stream": True}, s, stop):
@@ -159,13 +162,13 @@ def chat(body, s=None, on_say=None, stop=None):
             if plain:
                 choice = (json.loads("\n".join(plain)).get("choices") or [{}])[0]
                 yield (choice.get("message") or {}).get("content") or ""
-        return _streamed(pieces(), on_say)
+        return _streamed(pieces(), on_say, on_text)
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
         stripped = {k: v for k, v in body.items() if k not in OPTIONAL_PARAMS}
         if e.code in (400, 422) and stripped != body:
             log.info("server rejected optional params (%s); retrying without them", detail)
-            return chat(stripped, s, on_say, stop)  # the prompt still asks for JSON
+            return chat(stripped, s, on_say, stop, on_text)  # the prompt still asks for JSON
         if e.code == 404:
             raise RuntimeError(f"The model server answered 404: either the model \"{body.get('model')}\" isn't on it "
                                "(check Settings), or the server or tunnel just went offline.") from None

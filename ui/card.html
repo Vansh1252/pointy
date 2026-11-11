@@ -10,18 +10,23 @@
 <article id="card" aria-live="polite">
   <header>
     <img src="icon.png" alt="" width="18" height="18">
-    <span>Pointy explains</span>
+    <span id="kind">Pointy explains</span>
     <button type="button" id="close" aria-label="Close the answer">&times;</button>
   </header>
   <div id="scroll">
     <p id="lead"></p>
     <div id="details"></div>
+    <section id="build" hidden>
+      <ol id="build-steps"></ol>
+      <pre id="code" aria-hidden="true"></pre>
+      <p id="build-meta"></p>
+    </section>
     <section id="steps" hidden>
       <h3>On your screen</h3>
       <ol></ol>
     </section>
   </div>
-  <footer>Esc stops reading and closes it. Ask a follow-up any time.</footer>
+  <footer id="foot">Esc stops reading and closes it. Ask a follow-up any time.</footer>
 </article>
 <script src="rich.js"></script>
 <script src="card.js"></script>

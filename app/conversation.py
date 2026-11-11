@@ -277,14 +277,30 @@ def make_title(what):
     return (t[:1].upper() + t[1:])[:60] or "Something new"
 
 
+BUILD_STEP = re.compile(r"(?://|/\*)\s*Step\s*\d*\s*[:.-]\s*([^\n*]{2,50})", re.I)
+BUILD_EVERY = 0.25  # seconds between progress updates: enough to look live, few enough not to flood the UI
+
+
+def build_progress(title, text, done=False):
+    """What the card shows while a page is written: its steps so far, and the last lines of code."""
+    steps = [m.strip(" -:") for m in BUILD_STEP.findall(text)]
+    return {"title": title, "steps": steps, "tail": text[-700:], "chars": len(text), "done": done}
+
+
 def make(what, intro):
-    """Build the page while the intro is spoken, then open it in its own window (see ui/main.js)."""
-    box = {}
+    """Build the page while the intro is spoken, then open it in its own window (see ui/main.js).
+    The answer card shows it being written: its steps ticking off and the code going in."""
+    box, title, last = {}, make_title(what), [0.0]
+    def progress(text):
+        if time.monotonic() - last[0] >= BUILD_EVERY and not bus.cancel.is_set():
+            last[0] = time.monotonic()
+            bus.ui.put(("build", build_progress(title, text)))
     def fetch():
         try:
-            box["ok"] = brain.make_page(what, stop=bus.cancel)
+            box["ok"] = brain.make_page(what, stop=bus.cancel, on_text=progress)
         except Exception:
             log.exception("couldn't make %r", what[:60])
+    bus.ui.put(("build", build_progress(title, "")))
     t = threading.Thread(target=fetch, daemon=True, name="make")
     t.start()
     say_once(intro)
@@ -297,9 +313,11 @@ def make(what, intro):
     if bus.cancel.is_set():
         return
     if not box.get("ok"):
+        bus.ui.put(("build", {**build_progress(title, ""), "failed": True}))
         bus.ui.put(("notice_quiet", "I couldn't build that this time. Try asking again, a bit more simply."))
         return
-    bus.ui.put(("creation", {"title": make_title(what), "html": box["ok"]}))
+    bus.ui.put(("build", build_progress(title, box["ok"], done=True)))
+    bus.ui.put(("creation", {"title": title, "html": box["ok"]}))
 
 
 def present(reply, geom):

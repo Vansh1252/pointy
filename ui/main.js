@@ -78,13 +78,13 @@ function broadcast(m) {
 
 // The last of these, for an overlay made later (a monitor plugged in) to catch up on.
 const REPLAY = ['state', 'glance', 'fullscreen'], latest = {};
-const KEEP = [...REPLAY, 'explain'];  // the card loads after its first answer arrives
+const KEEP = [...REPLAY, 'explain', 'build'];  // the card loads after its first answer arrives
 
 function route(m) {
-  if (KEEP.includes(m.t)) latest[m.t] = m;
+  if (KEEP.includes(m.t)) latest[m.t] = { ...m, at: Date.now() };
   if (m.t === 'quick_menu') return showQuick(m.d);
   if (m.t === 'creation') return showCreation(m.d);
-  if (m.t === 'explain') { showCard(); setTimeout(fitCard, 150); }  // once the card has laid the answer out
+  if (m.t === 'explain' || (m.t === 'build' && !m.d.chars)) { showCard(); setTimeout(fitCard, 150); }  // once the card has laid the answer out
   if (m.t === 'creation_fixed') return reloadCreation(m.d);
   if (m.t === 'paused') { paused = m.d; buildTrayMenu(); }
   if (m.t === 'fullscreen') fullscreen = m.d;  // stay out of the way of games and videos
@@ -383,7 +383,8 @@ function showCard() {
     const win = card;  // the answer that opened it arrives before the page has loaded: replay it
     win.webContents.once('did-finish-load', () => {
       if (lastHello) win.webContents.send('msg', lastHello);
-      if (latest.explain) win.webContents.send('msg', latest.explain);
+      const first = [latest.explain, latest.build].filter(Boolean).sort((a, b) => (a.at || 0) - (b.at || 0)).pop();
+      if (first) win.webContents.send('msg', first);
       setTimeout(() => { fitCard(); win.showInactive(); }, 150);  // the user keeps typing in their own app
     });
     return;
