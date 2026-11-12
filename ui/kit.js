@@ -8,6 +8,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export { THREE };
 
@@ -196,6 +198,7 @@ export function sun({ radius = 8, color = '#ffb03b', position = [0, 0, 0], light
   mesh.add(glow);
   mesh.add(new THREE.PointLight(color, light, 0, 0));  // no fall-off: far planets are lit too
   S().scene.add(mesh);
+  (S().suns ||= []).push({ at: new THREE.Vector3(...position), radius });
   onFrame((dt) => { mesh.rotation.y += dt * 0.05; });
   return mesh;
 }
@@ -281,6 +284,185 @@ export function planet({ name, look = 'rocky', color, radius = 2, distance = 20,
   }
   onFrame((dt) => { pivot.rotation.y += dt * speed * 0.12 * (around ? 1 : 30 / Math.max(distance, 8)) ** (around ? 1 : 0.5); });
   return body;
+}
+
+// ---------- spaceships ----------
+// Metal looks black with nothing to reflect, so ships get a soft studio reflection of their own (not the planets).
+let shipEnv = null;
+function reflections() {
+  if (!shipEnv) shipEnv = new THREE.PMREMGenerator(S().renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+  return shipEnv;
+}
+
+function shipLights() {  // a key light and a cool rim light, once: a ship in open space still reads in 3D
+  const st = S();
+  if (st.shipLights) return;
+  st.shipLights = true;
+  const key = new THREE.DirectionalLight(0xfff1e0, 2.2);
+  key.position.set(30, 40, 25);
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 0.9);
+  rim.position.set(-30, 10, -40);
+  st.scene.add(key, rim);
+}
+
+function hullTexture(base, accent, seed) {  // panel lines, grime, and a stripe in the accent colour
+  const c = rgb(base), a = rgb(accent);
+  return paint(512, 256, (u, v) => {
+    const n = fbm(u, v, seed, 8, 4), panel = (u * 24) % 1 < 0.025 || (v * 14) % 1 < 0.03;
+    if (v > 0.6 && v < 0.66) return a;
+    const shade = 0.82 + n * 0.3 - (panel ? 0.4 : 0) - (fbm(u, v, seed + 3, 3, 3) > 0.62 ? 0.08 : 0);
+    return c.map((x) => clamp(x * shade));
+  });
+}
+
+function wingGeometry(points, depth) {  // a flat outline (x across, y forward) made into a thin bevelled plate
+  const shape = new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
+  const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.08, bevelSegments: 2 });
+  geo.rotateX(Math.PI / 2);  // forward (y) -> +z, thickness -> down
+  geo.translate(0, depth / 2, 0);
+  return geo;
+}
+
+// A detailed spaceship, nose along +z. fly: "cruise" (hovers and sways where it is), "orbit" (flies round
+// `center` at `distance`, banking into the turn) or "still". Its engines glow and flicker.
+export function ship({ color = '#aab1bb', accent = '#e8492f', engine = '#4fc3ff', scale = 1, position = [0, 0, 0],
+  fly = 'cruise', distance = 30, speed = 1, center = [0, 0, 0] } = {}) {
+  const seed = seeds++, env = reflections(), st = S();
+  shipLights();
+  // small models get some choices wrong; fix the ones that would hide the ship
+  const hsl = new THREE.Color(color).getHSL({});
+  if (hsl.l < 0.35) color = new THREE.Color().setHSL(hsl.h, hsl.s * 0.6, 0.38);  // a black hull shows no shape
+  const at = new THREE.Vector3(...position);
+  const sunNear = (st.suns || []).find((sn) => sn.at.distanceTo(at) < sn.radius * 2.5 + 7 * scale);
+  if (sunNear && fly !== 'orbit') {  // inside or touching a sun: fly round it instead
+    fly = 'orbit';
+    center = sunNear.at.toArray();
+    distance = Math.max(distance, sunNear.radius * 3.2 + 10 * scale);
+  }
+  st.ships = st.ships || [];
+  while (st.ships.some((p) => p.distanceTo(at) < 16 * scale)) at.x += 18 * scale;  // two ships, side by side
+  st.ships.push(at.clone());
+  position = at.toArray();
+  const metal = (c, extra = {}) => new THREE.MeshStandardMaterial({ color: c, metalness: 0.5, roughness: 0.45, envMap: env,
+    envMapIntensity: 0.3, ...extra });
+  const ship = new THREE.Group();
+
+  // the hull: a smooth body of revolution from tail to nose, a little flattened
+  const profile = [[0, -6.2], [0.9, -6], [1.25, -5], [1.4, -2], [1.32, 1], [1.05, 3], [0.65, 4.8], [0.25, 5.9], [0, 6.4]];
+  const hullGeo = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 64);
+  hullGeo.rotateX(Math.PI / 2);
+  hullGeo.scale(1.15, 0.78, 1);
+  ship.add(new THREE.Mesh(hullGeo, metal(0xffffff, { map: hullTexture(color, accent, seed) })));
+
+  // the cockpit: tinted glass with a faint glow from inside
+  const glass = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.MeshPhysicalMaterial({ color: '#7fd8ff',
+    metalness: 0, roughness: 0.4, clearcoat: 0.25, clearcoatRoughness: 0.3, envMap: env, envMapIntensity: 0.3,
+    emissive: '#0d3a5c', emissiveIntensity: 0.35, specularIntensity: 0.4 }));
+  glass.scale.set(0.72, 0.52, 1.7);
+  glass.position.set(0, 0.72, 2.4);
+  ship.add(glass);
+
+  // swept wings, a tail fin, and blinking navigation lights on the wing tips (red left, green right)
+  const wingMat = metal(new THREE.Color(color).multiplyScalar(0.8), { metalness: 0.3, roughness: 0.75 });  // flat plates: no mirror flare
+  const wing = wingGeometry([[0.9, 1.6], [6.6, -2.4], [7, -3.7], [0.9, -3.4]], 0.16);
+  const lights = [];
+  for (const side of [1, -1]) {
+    const w = new THREE.Mesh(wing, wingMat);
+    w.scale.x = side;
+    w.position.y = -0.25;
+    ship.add(w);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12),
+      new THREE.MeshBasicMaterial({ color: side > 0 ? new THREE.Color(0.3, 2.2, 0.5) : new THREE.Color(2.4, 0.25, 0.2) }));
+    tip.position.set(6.95 * side, -0.25, -3.6);
+    ship.add(tip);
+    lights.push(tip);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.2, 0.35), metal(accent));
+    stripe.position.set(4.6 * side, -0.24, -2.3);
+    stripe.rotation.y = -0.62 * side;
+    ship.add(stripe);
+  }
+  const fin = wingGeometry([[0, -5.9], [0, -3.2], [2.9, -5.3], [2.9, -6.2]], 0.14);
+  fin.rotateZ(Math.PI / 2);
+  const finMesh = new THREE.Mesh(fin, wingMat);
+  finMesh.position.set(0.07, 0.75, 0);
+  ship.add(finMesh);
+
+  // two engines with glowing, flickering exhaust, lighting the hull from behind
+  const glowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(engine).multiplyScalar(1.2), transparent: true,
+    opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
+  const flames = [];
+  for (const side of [1, -1]) {
+    const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.74, 3.4, 32), metal('#5d636d'));
+    pod.rotation.x = Math.PI / 2;
+    pod.position.set(1.95 * side, -0.15, -4.4);
+    ship.add(pod);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.09, 12, 32), metal(accent));
+    ring.position.set(1.95 * side, -0.15, -2.75);
+    ship.add(ring);
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.5, 3.2, 24, 1, true), glowMat);
+    flame.rotation.x = -Math.PI / 2;
+    flame.position.set(1.95 * side, -0.15, -7.7);
+    ship.add(flame);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(engine), blending: THREE.AdditiveBlending,
+      depthWrite: false, transparent: true }));
+    halo.scale.setScalar(2.2);
+    halo.position.set(1.95 * side, -0.15, -6.2);
+    ship.add(halo);
+    flames.push(flame);
+  }
+  const exhaust = new THREE.PointLight(engine, 1.5, 12, 0);
+  exhaust.position.set(0, 0, -8);
+  ship.add(exhaust);
+
+  ship.scale.setScalar(scale);
+  ship.position.set(...position);
+  S().scene.add(ship);
+  const home = ship.position.clone(), yaw = ship.rotation.y;
+  let angle = Math.random() * Math.PI * 2;
+  onFrame((dt, t) => {
+    flames.forEach((f, i) => { f.scale.y = 0.85 + 0.25 * Math.abs(Math.sin(t * 23 + i * 2.1)) + 0.1 * Math.sin(t * 7 + i); });
+    lights.forEach((l, i) => { l.visible = (t + i * 0.5) % 1.2 < 0.25; });
+    if (fly === 'orbit') {
+      angle += dt * speed * 0.25;
+      const p = new THREE.Vector3(Math.cos(angle) * distance, Math.sin(angle * 2) * distance * 0.06, Math.sin(angle) * distance);
+      p.add(new THREE.Vector3(...center));
+      ship.position.copy(p);
+      ship.lookAt(p.clone().add(new THREE.Vector3(-Math.sin(angle), 0, Math.cos(angle))));
+      ship.rotateZ(-0.4);  // banking into the turn
+    } else if (fly === 'cruise') {
+      ship.position.y = home.y + Math.sin(t * 0.8) * 0.4 * scale;
+      ship.rotation.set(Math.sin(t * 0.5) * 0.05, yaw + Math.sin(t * 0.3) * 0.18, Math.sin(t * 0.6) * 0.14);
+    }
+  });
+  return ship;
+}
+
+// A field of irregular rocks in a slowly turning ring round `center` (or scattered round it when ring is false).
+export function asteroids({ count = 300, distance = 70, spread = 14, size = 1.2, color = '#8a8178', center = [0, 0, 0],
+  ring = true } = {}) {
+  const base = new THREE.IcosahedronGeometry(1, 1);
+  base.deleteAttribute('normal');
+  base.deleteAttribute('uv');
+  const geo = mergeVertices(base), pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {  // lumpy, not round
+    const k = 0.7 + hash(i, 3, seeds) * 0.6;
+    pos.setXYZ(i, pos.getX(i) * k, pos.getY(i) * k, pos.getZ(i) * k);
+  }
+  geo.computeVertexNormals();
+  const rocks = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 1, flatShading: true }), count);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3();
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2, r = ring ? distance + (Math.random() - 0.5) * spread : Math.random() * distance;
+    p.set(Math.cos(a) * r, (Math.random() - 0.5) * (ring ? spread * 0.25 : distance), Math.sin(a) * r);
+    e.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    const k = size * (0.3 + Math.random() ** 2 * 1.4);
+    s.set(k * (0.7 + Math.random() * 0.6), k * (0.7 + Math.random() * 0.6), k);
+    rocks.setMatrixAt(i, m.compose(p, q.setFromEuler(e), s));
+  }
+  rocks.position.set(...center);
+  S().scene.add(rocks);
+  onFrame((dt) => { rocks.rotation.y += dt * 0.02; });
+  return rocks;
 }
 
 // A title in the top-left corner, on a dark (or light) panel.

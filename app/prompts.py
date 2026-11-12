@@ -239,9 +239,16 @@ stars, soft light and glow, drag to rotate, scroll to zoom). import * as kit fro
   sun, with its orbit line and name. look: "rocky", "earth", "gas", "ice", "lava" or "moon". Also color: "#c1440e",
   rings: true, tilt: 0.4. Distances from 14 up to about 140; radius 0.5 to 6.
 - kit.sphere({{ look, color, radius, position: [x, y, z] }}) any other ball (atoms, molecules, balls).
+- kit.ship({{ fly: "cruise" }}) a detailed spaceship (about 14 long) with glowing engines; it brings its own light.
+  fly: "cruise" (hovers and sways in place), "orbit" (flies round, with distance: 30 and center: [x, y, z],
+  e.g. round a planet) or "still". Also color, accent (stripe colour), engine (exhaust colour), scale,
+  position. For a close look at one ship use camera: [16, 7, 24].
+- kit.asteroids({{ count: 300, distance: 60 }}) a slowly turning ring of rocks (ring: false scatters them).
 - kit.label(object, "text") a name above any object. kit.orbit(distance) an orbit line.
 - kit.onFrame((dt, t) => ...) runs every frame, to animate anything else. kit.THREE is three.js, and
   window.scene and window.camera are the stage's.
+Build exactly what was asked, with the pieces that fit it: a spaceship request gets kit.ship (with a planet
+or asteroids behind it if you like), not a solar system. Put any buttons of your own at the bottom left.
 Example, as steps:
 <script type="module">
 // Step: Space
