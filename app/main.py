@@ -182,6 +182,8 @@ def handle(kind, data):
         chat("dim", f"Made: {data['title']}")
     elif kind == "creation_fixed":
         send("creation_fixed", data)
+        if bus.last_page:
+            bus.last_page["html"] = data["html"]
         chat("dim", "Fixed the page.")
     elif kind == "build":  # a page being written: the card shows it live
         send("build", data)

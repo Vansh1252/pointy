@@ -233,6 +233,28 @@ def play_not_search(act, question):
 HOW_WORDS = re.compile(r"\b(how|where|which|what|show me)\b", re.I)
 
 
+# "fix it", "too many stars", "make the earth bigger", "I can't see the earth": a change to the page just made.
+CHANGE_WORDS = re.compile(r"\b(fix|change|more|less|fewer|bigger|smaller|larger|add|remove|delete|instead|too|"
+                          r"can'?t see|cannot see|not (showing|visible|seeing|working)|brighter|darker|faster|slower|"
+                          r"closer|zoom|colou?r|make (it|the|them)|issue|wrong|broken)\b", re.I)
+NEW_THING = re.compile(r"\b(make|build|create|draw|show)( me)? (a|an|another|new|some)\b", re.I)  # "make a ship": new
+PAGE_FRESH_FOR = 30 * 60  # seconds after it's made that a page counts as the one being talked about
+PAGE_WORDS = {"scene", "page", "animation", "stars", "star", "planet", "space", "sun", "moon", "camera", "3d", "model",
+              "background", "timer", "button", "buttons"}
+
+
+def wants_page_change(question, reply, page, now):
+    """The user is asking for a change to the page Pointy just made (not for a new one, or something else)."""
+    acting = (reply.get("act") or {}).get("action") in prompts.ACTIONS
+    # about that page: the question or the answer names something in it ("the earth", "the stars", "the scene"),
+    # so "fix this bug in my code" right after making a page isn't taken for a change to the page
+    named = {w for w in re.findall(r"[a-z]+", (page.get("title") or "").lower()) if len(w) > 2} | PAGE_WORDS
+    said = set(re.findall(r"[a-z]+", f"{question} {reply.get('say') or ''}".lower()))
+    return (bool(page.get("html")) and now - page.get("at", -1e9) < PAGE_FRESH_FOR and not acting
+            and not any(reply.get(k) for k in ("search", "task", "watch", "remind", "sketch"))
+            and bool(CHANGE_WORDS.search(question)) and not NEW_THING.search(question) and bool(named & said))
+
+
 def wants_action(question, reply):
     """The user asked Pointy to do something, and the reply does nothing (it only pointed or talked)."""
     busy = any(reply.get(k) for k in ("make", "search", "task", "watch", "remind", "sketch", "draw"))

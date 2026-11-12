@@ -28,3 +28,4 @@ watching = {"until": "", "stop": threading.Event()}  # watch mode: what Pointy i
 # After a spoken answer Pointy keeps listening briefly, so a follow-up needs no hotkey: "armed" until it has
 # finished speaking, then open until "until".
 follow_up = {"armed": False, "until": 0.0}
+last_page = {}  # the last page Pointy made: {"title", "html", "at"}, so "fix it" or "fewer stars" can change it

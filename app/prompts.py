@@ -294,6 +294,19 @@ Rules:
 - Make it look polished: smooth animation with requestAnimationFrame, lighting and soft colours for 3D, a
   short title in the top-left. Controls and buttons must work.
 - Reply with only the HTML, no explanation."""
+MAKE_EDIT = """You made this HTML page for the user. They want it changed:
+"{change}"
+
+Change it as they ask, and keep everything else the same: the same steps (one <script type="module"> each, starting
+with a // Step: comment), the same look, and the kit where it uses the kit. If they say something is wrong or hard
+to see, find the cause and fix it (for example: too many stars -> kit.stars(1500); a world hidden -> make it bigger
+or bring the camera closer). There is no internet: three.js only as import * as THREE from "three", addons from
+"three/addons/...", and the kit as import * as kit from "pointy".
+Reply with only the complete changed HTML.
+
+{kit}
+
+{html}"""
 MAKE_FIX = """This HTML page crashes when it opens, with this error:
 {error}
 

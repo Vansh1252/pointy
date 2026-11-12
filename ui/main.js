@@ -83,7 +83,10 @@ const KEEP = [...REPLAY, 'explain', 'build'];  // the card loads after its first
 function route(m) {
   if (KEEP.includes(m.t)) latest[m.t] = { ...m, at: Date.now() };
   if (m.t === 'quick_menu') return showQuick(m.d);
-  if (m.t === 'creation') return live ? finishLive(m.d) : showCreation(m.d);
+  if (m.t === 'creation') {
+    if (!live && m.d.replace) closeCreations();  // a changed version that wasn't shown being built
+    return live ? finishLive(m.d) : showCreation(m.d);
+  }
   if (m.t === 'explain' || (m.t === 'build' && !m.d.chars)) { showCard(); setTimeout(fitCard, 150); }
   if (m.t === 'build') liveBuild(m.d);
   if (m.t === 'escape') closeCreations();  // Esc stops a build and puts away what Pointy made (a 3D page fills the screen)  // once the card has laid the answer out
@@ -383,7 +386,10 @@ function liveBuild(d) {
   if (typeof d.html !== 'string' || d.done) return;  // done: the page itself follows as 'creation'
   const parts = splitPage(withoutImportMaps(d.html));
   if (!parts) return;
-  if (!live) live = openCreation(d.title, parts.head, true);
+  if (!live) {
+    if (d.replace) closeCreations();  // a changed version of the page: it takes the old one's place
+    live = openCreation(d.title, parts.head, true);
+  }
   const p = pages.get(live);
   if (!p) { live = null; return; }  // the user closed it while it was being built
   p.parts = parts;
@@ -433,9 +439,16 @@ function openCreation(title, html, building) {
   let asked = false;
   // added: steps already in the page (a whole page has them all; a live one starts with none)
   const p = { html, win, building, added: building ? 0 : Infinity, ready: false, error: null };
-  p.askFix = (error) => {
+  p.askFix = async (error) => {
     if (asked) return;
     asked = true;
+    // With the kit, each step only adds its own part: once the scene is showing, a broken step just loses that
+    // part. Rewriting the whole page (what a fix does) is how a small model turns a good scene into a bad one.
+    if (USES_KIT.test(p.html) && !win.isDestroyed()) {
+      const shown = await win.webContents.executeJavaScript('!!(window.stage && window.stage.scene.children.length > 2)')
+        .catch(() => false);
+      if (shown) return console.log(`creation ${id}: a step failed (${error.slice(0, 120)}); the scene is up, so it stays`);
+    }
     toEngine({ cmd: 'fix_creation', id, html: p.html, error });
   };
   pages.set(id, p);

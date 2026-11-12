@@ -292,6 +292,9 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
         bus.task_jobs.put(reply["task"])
         if bus.task_running.is_set():
             bus.ui.put(("notice_quiet", "Another background task is running; this one starts when it's done."))
+    if may_act and replies.wants_page_change(text, reply, bus.last_page, time.monotonic()):
+        log.info("changing the page just made (%r) as asked", bus.last_page.get("title"))
+        reply.update(make=text, edit=True, steps=[], act=replies.parse_act(None))
     if may_act and replies.wants_action(text, reply):  # asked to do it, but the reply only pointed or talked
         log.info("asked to do something but the reply does nothing: asking for the action itself")
         bus.ui.put(("state", "thinking"))
@@ -359,20 +362,23 @@ def build_progress(title, text, done=False):
     return {"title": title, "steps": steps, "html": text[start.start():] if start else "", "chars": len(text), "done": done}
 
 
-def make(what, intro):
+def make(what, intro, page=None):
     """Build the page while the intro is spoken, then open it in its own window (see ui/main.js).
-    The answer card shows it being written: its steps ticking off and the code going in."""
-    box, title, last = {}, make_title(what), [0.0]
+    The answer card shows it being written: its steps ticking off and the code going in.
+    page: the last page Pointy made, to change as `what` asks ("fewer stars"); the new one replaces its window."""
+    box, title, last = {}, (page or {}).get("title") or make_title(what), [0.0]
+    extra = {"replace": True} if page else {}
     def progress(text):
         if time.monotonic() - last[0] >= BUILD_EVERY and not bus.cancel.is_set():
             last[0] = time.monotonic()
-            bus.ui.put(("build", build_progress(title, text)))
+            bus.ui.put(("build", {**build_progress(title, text), **extra}))
     def fetch():
         try:
-            box["ok"] = brain.make_page(what, stop=bus.cancel, on_text=progress)
+            box["ok"] = (brain.edit_page(page["html"], what, stop=bus.cancel, on_text=progress) if page else
+                         brain.make_page(what, stop=bus.cancel, on_text=progress))
         except Exception:
             log.exception("couldn't make %r", what[:60])
-    bus.ui.put(("build", build_progress(title, "")))
+    bus.ui.put(("build", {**build_progress(title, ""), **extra}))
     t = threading.Thread(target=fetch, daemon=True, name="make")
     t.start()
     say_once(intro)
@@ -388,8 +394,9 @@ def make(what, intro):
         bus.ui.put(("build", {**build_progress(title, ""), "failed": True}))
         bus.ui.put(("notice_quiet", "I couldn't build that this time. Try asking again, a bit more simply."))
         return
-    bus.ui.put(("build", build_progress(title, box["ok"], done=True)))
-    bus.ui.put(("creation", {"title": title, "html": box["ok"]}))
+    bus.ui.put(("build", {**build_progress(title, box["ok"], done=True), **extra}))
+    bus.ui.put(("creation", {"title": title, "html": box["ok"], **extra}))
+    bus.last_page.update(title=title, html=box["ok"], at=time.monotonic())
 
 
 def present(reply, geom):
@@ -400,7 +407,7 @@ def present(reply, geom):
         bus.ui.put(("translate", [(replies.to_rect(t["box"], geom), t["text"]) for t in reply["translate"]]))
     sk = reply.get("sketch")
     if reply.get("make"):
-        make(reply["make"], reply["say"])  # speaks the intro while the page is built
+        make(reply["make"], reply["say"], bus.last_page if reply.get("edit") else None)  # speaks the intro meanwhile
         sk = None  # the live page replaces any sketch
     elif sk and sk["kind"] == "picture":
         sk = picture(sk, reply["say"])  # speaks the intro while the drawing is made

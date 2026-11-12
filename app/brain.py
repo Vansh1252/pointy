@@ -208,6 +208,21 @@ def make_page(what, stop=None, on_text=None):
     return html
 
 
+def edit_page(html, change, stop=None, on_text=None):
+    """The page Pointy made, changed as the user asked ("fewer stars", "make the earth bigger"), or None."""
+    t = time.perf_counter()
+    raw = llm.chat({
+        "model": settings()["model"],
+        "messages": [{"role": "user", "content": prompts.MAKE_EDIT.format(change=change, html=html[:60_000], kit=prompts.KIT.format())}],
+        "temperature": 0.2,
+        "max_tokens": 8000,
+        "stream": False,
+    }, settings(), stop=stop, on_text=on_text)
+    html = replies.html_page(raw)
+    log.info("changed the page as asked (%r): %s chars in %.1fs", change[:60], len(html or ""), time.perf_counter() - t)
+    return html
+
+
 def fix_page(html, error):
     """The page from make_page, fixed by the model after it crashed with `error` (once), or None."""
     raw = llm.chat({

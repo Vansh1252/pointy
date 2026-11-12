@@ -1744,6 +1744,35 @@ def test_make_builds_a_page_while_the_intro_is_spoken():
     assert any(k == "notice_quiet" and "couldn't build" in d for k, d in msgs)
     assert [d for k, d in msgs if k == "state"][-1] == "idle"  # not stuck on "thinking" once it's shown
 
+def test_asking_for_a_change_changes_the_page_just_made():
+    page = {"title": "3D Earth rotating in space", "html": "<!doctype html><html>old</html>", "at": 1000.0}
+    nothing = {"say": "", "act": replies.parse_act(None)}
+    for q in ("fix it there is so many stars in it the earth is not showing", "make the earth bigger",
+              "i can't see the space properly, too many stars"):
+        assert replies.wants_page_change(q, nothing, page, 1060.0), q
+    for q in ("make an earth rotating in space", "fix this bug in my code", "what's the weather"):
+        assert not replies.wants_page_change(q, nothing, page, 1060.0), q  # a new one, or about something else
+    assert not replies.wants_page_change("fix the stars", nothing, page, 1000.0 + replies.PAGE_FRESH_FOR + 1)  # long ago
+    assert not replies.wants_page_change("fix the stars", nothing, {}, 1060.0)  # nothing made yet
+    asked, real = [], (brain.ask, brain.edit_page, brain.make_page, conversation.say_once)
+    brain.ask = lambda *a, **k: ({"say": "I'll fix the Earth scene.", "steps": [], "act": replies.parse_act(None)}, GEOM)
+    brain.edit_page = lambda html, change, stop=None, on_text=None: (asked.append((html, change)), "<!doctype html><html>new</html>")[1]
+    brain.make_page = lambda *a, **k: 1 / 0  # a change is never built from scratch
+    conversation.say_once = lambda text: None
+    bus.last_page.clear()
+    bus.last_page.update(page, at=time.monotonic())
+    try:
+        drain(); bus.cancel.clear()
+        conversation.answer("fix it, too many stars, the earth is not showing")
+    finally:
+        brain.ask, brain.edit_page, brain.make_page, conversation.say_once = real
+    made = [d for k, d in drain() if k == "creation"]
+    assert asked == [("<!doctype html><html>old</html>", "fix it, too many stars, the earth is not showing")]
+    assert made == [{"title": "3D Earth rotating in space", "html": "<!doctype html><html>new</html>", "replace": True}]
+    assert bus.last_page["html"] == "<!doctype html><html>new</html>"  # the next change starts from this one
+    bus.last_page.clear()
+    assert "too many stars" in prompts.MAKE_EDIT.format(change="x", html="<p>{a}</p>", kit=prompts.KIT.format())
+
 def test_make_prompts_teach_the_3d_kit():
     page = prompts.MAKE.format(what="A solar system.", kit=prompts.KIT.format())
     assert 'import * as kit from "pointy"' in page and "kit.planet({ name:" in page and "{{" not in page

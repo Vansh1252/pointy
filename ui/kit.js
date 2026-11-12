@@ -3,7 +3,7 @@
 // Every page has one shared stage, and every function adds to it, so each step of a live build can add its own
 // part. Textures are painted on a canvas from noise: no files, no internet.
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { OrbitControls as Orbit } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -12,6 +12,16 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export { THREE };
+
+// Models reach for OrbitControls (often with the wrong arguments); the stage already has drag-to-rotate, so
+// `new kit.OrbitControls(...)` hands back the stage's own controls, and any settings they make apply to those.
+export function OrbitControls() { return S().controls; }
+
+export function resetView() {  // the camera back where the stage started
+  const st = S();
+  st.camera.position.copy(st.home);
+  st.controls.target.set(0, 0, 0);
+}
 
 const BACKDROPS = { space: '#02030a', white: '#ffffff', light: '#f2f0eb', dark: '#0f1014' };
 
@@ -31,7 +41,7 @@ export function stage({ background = 'space', camera = [0, 45, 120], bloom } = {
   scene.background = new THREE.Color(BACKDROPS[background] || background);
   const cam = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 6000);
   cam.position.set(...camera);
-  const controls = new OrbitControls(cam, renderer.domElement);
+  const controls = new Orbit(cam, renderer.domElement);
   controls.enableDamping = true;
   scene.add(new THREE.AmbientLight(0xffffff, space ? 0.12 : 0.7));  // night sides stay just visible
   if (!space) {
@@ -66,7 +76,7 @@ export function stage({ background = 'space', camera = [0, 45, 120], bloom } = {
   window.scene = scene;
   window.camera = cam;
   window.renderer = renderer;
-  return (window.stage = { scene, camera: cam, renderer, controls, updates, space });
+  return (window.stage = { scene, camera: cam, renderer, controls, updates, space, home: cam.position.clone() });
 }
 
 const S = () => window.stage || stage();
@@ -208,6 +218,9 @@ export function sun({ radius = 8, color = '#ffb03b', position = [0, 0, 0], light
 
 export function orbit(distance, center = [0, 0, 0]) {
   if (!(distance >= 1)) return new THREE.Group();  // an orbit of nothing: draw nothing
+  const drawn = (S().orbits ||= []);
+  if (drawn.some((d) => Math.abs(d - distance) < distance * 0.12)) return new THREE.Group();  // that path is drawn
+  drawn.push(distance);
   const pts = [];
   for (let i = 0; i <= 256; i++) {
     const a = (i / 256) * Math.PI * 2;
@@ -258,8 +271,19 @@ function daylight() {
   st.scene.add(st.daylight);
 }
 
+// Thin see-through shells a model may put round a world: never a solid ball that hides it.
+const SHELLS = { atmosphere: '#8ec5ff', air: '#8ec5ff', clouds: '#ffffff', glass: '#cfe8ff', glow: '#9fd0ff', haze: '#8ec5ff' };
+
 export function sphere({ look = 'rocky', color, radius = 2, position = [0, 0, 0], spin = 0.2 } = {}) {
   daylight();
+  if (SHELLS[look]) {
+    const shell = new THREE.Mesh(new THREE.SphereGeometry(radius, 64, 64), new THREE.MeshBasicMaterial({
+      color: look === 'atmosphere' || look === 'air' ? SHELLS[look] : (color || SHELLS[look]), transparent: true,
+      opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.BackSide }));
+    shell.position.set(...position);
+    S().scene.add(shell);
+    return shell;
+  }
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 64, 64), material(look, color, seeds++));
   mesh.position.set(...position);
   S().scene.add(mesh);
