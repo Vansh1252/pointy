@@ -221,6 +221,11 @@ export function orbit(distance, center = [0, 0, 0]) {
   const drawn = (S().orbits ||= []);
   if (drawn.some((d) => Math.abs(d - distance) < distance * 0.12)) return new THREE.Group();  // that path is drawn
   drawn.push(distance);
+  const st = S(), far = distance * 1.5;  // an orbit wider than the view: step the camera back (unless it was moved)
+  if (far > st.home.length() && st.camera.position.distanceTo(st.home) < 0.01) {
+    st.home.setLength(far);
+    st.camera.position.copy(st.home);
+  }
   const pts = [];
   for (let i = 0; i <= 256; i++) {
     const a = (i / 256) * Math.PI * 2;
@@ -234,6 +239,8 @@ export function orbit(distance, center = [0, 0, 0]) {
 }
 
 export function label(object, text) {
+  const had = object.children.find((o) => o.isSprite && o.userData.label);
+  if (had) return had;  // planet() already named it
   const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
   ctx.font = '600 44px Segoe UI, sans-serif';
   canvas.width = Math.ceil(ctx.measureText(text).width) + 24;
@@ -248,6 +255,7 @@ export function label(object, text) {
   sprite.scale.set(0.035 * canvas.width / canvas.height, 0.035, 1);
   object.geometry?.computeBoundingSphere();
   sprite.position.y = (object.geometry?.boundingSphere?.radius || 1) * 1.6;
+  sprite.userData.label = true;
   object.add(sprite);
   return sprite;
 }
@@ -315,7 +323,17 @@ function rings(planet, radius, color) {
 
 // A world on its orbit round `around` (the sun, by default at the centre), spinning as it goes.
 export function planet({ name, look = 'rocky', color, radius = 2, distance = 20, speed = 1, tilt = 0.2, rings: hasRings = false,
-  moons = 0, around = null, showOrbit = true, showLabel = true } = {}) {
+  moons = 0, around = null, parent, showOrbit = true, showLabel = true } = {}) {
+  // Small models repeat themselves ("Step: Labels" makes every planet again): one world per name.
+  const named = (S().named ||= new Map()), key0 = (name || '').toLowerCase();
+  if (key0 && !around && named.has(key0)) return named.get(key0);
+  const host = typeof parent === 'string' && named.get(parent.toLowerCase());
+  if (host && !around) {  // { name: "Moon", parent: "Earth" }: round that world, not round the sun
+    around = host;
+    distance = Math.max(distance, host.geometry.parameters.radius * 2.4);
+  }
+  // a far world at its real size is a dot smaller than a pixel, and only its name shows
+  if (!around && distance >= 1) radius = Math.max(radius, distance * 0.012);
   const c = S().centre;
   if (c && !around && distance >= 1) {  // with a world in the middle, another small world is one of its moons
     const key = (name || look).toLowerCase();
@@ -342,6 +360,7 @@ export function planet({ name, look = 'rocky', color, radius = 2, distance = 20,
   if (hasRings) rings(body, radius, color);
   if (name && showLabel) label(body, name);
   if (centre) S().centre.body = body;
+  if (key0 && !around) named.set(key0, body);
   const moonList = Array.isArray(moons) ? moons : Array.from({ length: moons }, () => '');  // moons: 1, or ["Moon"]
   if (centre) moonList.forEach((m) => S().centre.moons.add((m || 'moon').toLowerCase()));
   moonList.forEach((moonName, i) => {
