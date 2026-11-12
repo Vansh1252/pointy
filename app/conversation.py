@@ -569,8 +569,11 @@ def worker():
                 if kind == "dictate":
                     bus.ui.put(("type", text))
                     continue
+            if kind != "voice":  # typed: a follow-up window left open by an earlier spoken question closes
+                bus.follow_up.update(armed=False, until=0.0)
             answer(text, region)
-            if kind == "voice" and cfg["follow_up"] and not bus.cancel.is_set():
+            # one follow-up after a spoken question, not a chain: room noise kept it listening after every answer
+            if kind == "voice" and not quiet and cfg["follow_up"] and not bus.cancel.is_set():
                 bus.follow_up["armed"] = True  # listen for a follow-up once the answer has been spoken
         except Exception as e:
             log.exception("question failed")

@@ -1397,6 +1397,30 @@ def test_follow_up_listening_ignores_the_room():
     finally:
         mic.recent.clear(); mic.recent.extend(real)
 
+def test_follow_up_listening_comes_once_after_a_spoken_question_and_never_after_a_typed_one():
+    real = conversation.answer, ears.transcribe, config.cfg["follow_up"]
+    done = threading.Event()
+    conversation.answer = lambda text, region=None, **kw: done.set()
+    ears.transcribe = lambda audio: "and how do I undo that?"
+    config.cfg["follow_up"] = True
+    def ask(kind, data):
+        done.clear(); bus.jobs.put((kind, data))
+        assert done.wait(5)
+        t = time.monotonic()
+        while bus.working.is_set() and time.monotonic() - t < 5:
+            time.sleep(0.01)
+        return bus.follow_up["armed"]
+    audio = [np.zeros((1600, 1), np.float32)]
+    try:
+        bus.follow_up.update(armed=False, until=0.0)
+        assert ask("voice", {"audio": audio, "quiet": False})  # spoken: listen once it's said
+        bus.follow_up.update(armed=False, until=time.monotonic() + 6)
+        assert not ask("text", "what is this?") and bus.follow_up["until"] == 0.0  # typed: stop listening
+        assert not ask("voice", {"audio": audio, "quiet": True})  # a follow-up: not a chain of them
+    finally:
+        conversation.answer, ears.transcribe, config.cfg["follow_up"] = real
+        bus.follow_up.update(armed=False, until=0.0)
+
 def test_every_kind_of_ui_event_has_a_handler():
     """A misspelled or forgotten event kind would only show up as a warning while Pointy runs."""
     import inspect, re as _re
