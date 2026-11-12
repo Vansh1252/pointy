@@ -198,12 +198,16 @@ export function sun({ radius = 8, color = '#ffb03b', position = [0, 0, 0], light
   mesh.add(glow);
   mesh.add(new THREE.PointLight(color, light, 0, 0));  // no fall-off: far planets are lit too
   S().scene.add(mesh);
-  (S().suns ||= []).push({ at: new THREE.Vector3(...position), radius });
+  const entry = { at: mesh.position, radius, mesh };
+  (S().suns ||= []).push(entry);
+  clearOfCentre(entry);
+  if (S().daylight) { S().scene.remove(S().daylight); S().daylight = null; }  // the sun lights things now
   onFrame((dt) => { mesh.rotation.y += dt * 0.05; });
   return mesh;
 }
 
 export function orbit(distance, center = [0, 0, 0]) {
+  if (!(distance >= 1)) return new THREE.Group();  // an orbit of nothing: draw nothing
   const pts = [];
   for (let i = 0; i <= 256; i++) {
     const a = (i / 256) * Math.PI * 2;
@@ -235,7 +239,27 @@ export function label(object, text) {
   return sprite;
 }
 
+// A world in the middle with a sun on top of it (a small model's mix-up): the sun moves far off to the side, where
+// it lights the world like real sunlight.
+function clearOfCentre(sn) {
+  const c = S().centre;
+  if (c && sn.at.length() < c.radius + sn.radius * 3) {
+    sn.at.set(-260, 70, 180);
+    sn.radius = Math.min(sn.radius, 10);
+    sn.mesh.children.filter((o) => o.isPointLight).forEach((l) => { l.color.set(0xfff4e6); l.intensity = 3; });  // white daylight
+  }
+}
+
+function daylight() {
+  const st = S();
+  if (st.daylight || !st.space || (st.suns || []).length) return;
+  st.daylight = new THREE.DirectionalLight(0xfff4e6, 2.4);
+  st.daylight.position.set(-60, 25, 40);
+  st.scene.add(st.daylight);
+}
+
 export function sphere({ look = 'rocky', color, radius = 2, position = [0, 0, 0], spin = 0.2 } = {}) {
+  daylight();
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 64, 64), material(look, color, seeds++));
   mesh.position.set(...position);
   S().scene.add(mesh);
@@ -268,6 +292,16 @@ function rings(planet, radius, color) {
 // A world on its orbit round `around` (the sun, by default at the centre), spinning as it goes.
 export function planet({ name, look = 'rocky', color, radius = 2, distance = 20, speed = 1, tilt = 0.2, rings: hasRings = false,
   moons = 0, around = null, showOrbit = true, showLabel = true } = {}) {
+  const c = S().centre;
+  if (c && !around && distance >= 1) {  // with a world in the middle, another small world is one of its moons
+    const key = (name || look).toLowerCase();
+    if (c.moons.has(key) || (look === 'moon' && c.moons.size && !name)) return c.body;  // that moon is already there
+    if (look === 'moon' || radius < c.radius * 0.5) {
+      c.moons.add(key);
+      distance = Math.max(distance, c.radius * 2.4);
+      around = c.pivot;
+    }
+  }
   const pivot = new THREE.Group();
   if (around) around.add(pivot); else S().scene.add(pivot);
   pivot.rotation.y = Math.random() * Math.PI * 2;
@@ -275,13 +309,23 @@ export function planet({ name, look = 'rocky', color, radius = 2, distance = 20,
   S().scene.remove(body);
   body.rotation.z = tilt;
   pivot.add(body);
-  if (showOrbit && !around) orbit(distance);
+  const centre = distance < 1 && !around;  // a world on its own, in the middle (the Earth and its moon)
+  if (centre) {
+    S().centre = { pivot, body: null, radius, moons: new Set() };
+    (S().suns || []).forEach(clearOfCentre);
+  }
+  if (showOrbit && !around && !centre) orbit(distance);
   if (hasRings) rings(body, radius, color);
   if (name && showLabel) label(body, name);
-  for (let i = 0; i < moons; i++) {
-    planet({ look: 'moon', radius: radius * 0.27, distance: radius * (2.4 + i * 0.9), speed: 4 + i, around: body,
-      showOrbit: false, showLabel: false });
-  }
+  if (centre) S().centre.body = body;
+  const moonList = Array.isArray(moons) ? moons : Array.from({ length: moons }, () => '');  // moons: 1, or ["Moon"]
+  if (centre) moonList.forEach((m) => S().centre.moons.add((m || 'moon').toLowerCase()));
+  moonList.forEach((moonName, i) => {
+    const d = radius * (2.4 + i * 0.9);
+    planet({ name: moonName || undefined, look: 'moon', radius: radius * 0.27, distance: d, speed: 4 + i,
+      around: centre ? pivot : body, showOrbit: false, showLabel: !!moonName });
+    if (centre && showOrbit) pivot.add(orbit(d));  // its path round the world, turning with it
+  });
   onFrame((dt) => { pivot.rotation.y += dt * speed * 0.12 * (around ? 1 : 30 / Math.max(distance, 8)) ** (around ? 1 : 0.5); });
   return body;
 }

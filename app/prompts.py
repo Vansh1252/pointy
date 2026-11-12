@@ -234,10 +234,13 @@ stars, soft light and glow, drag to rotate, scroll to zoom). import * as kit fro
 - kit.title("Solar system", "Drag to rotate, scroll to zoom") puts a title in the top-left corner. With the
   kit, don't make title panels or a background of your own.
 - kit.stars() fills the sky with stars.
-- kit.sun({{ radius: 8 }}) a glowing sun at the centre that lights everything.
+- kit.sun({{ radius: 8 }}) a glowing sun at the centre that lights everything. Only when the sun is asked for, or for
+  a solar system: without one, the kit lights the scene itself.
 - kit.planet({{ name: "Earth", look: "earth", radius: 2, distance: 30, speed: 1, moons: 1 }}) a world orbiting the
   sun, with its orbit line and name. look: "rocky", "earth", "gas", "ice", "lava" or "moon". Also color: "#c1440e",
   rings: true, tilt: 0.4. Distances from 14 up to about 140; radius 0.5 to 6.
+- One world on its own ("the Earth and its moon", "Saturn") goes in the middle, big, with no sun:
+  kit.planet({{ name: "Earth", look: "earth", radius: 12, distance: 0, moons: ["Moon"] }}) - the moons circle it.
 - kit.sphere({{ look, color, radius, position: [x, y, z] }}) any other ball (atoms, molecules, balls).
 - kit.ship({{ fly: "cruise" }}) a detailed spaceship (about 14 long) with glowing engines; it brings its own light.
   fly: "cruise" (hovers and sways in place), "orbit" (flies round, with distance: 30 and center: [x, y, z],
