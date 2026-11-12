@@ -90,7 +90,9 @@ def needs_enter(act, first):
     Opening what the user just asked for ("open YouTube") goes straight ahead. Anything the model chose later,
     from what's on the screen (which a web page can try to steer), waits for Enter when it could do harm, even in
     auto mode: opening something, or typing and pressing keys in a terminal."""
-    if act["action"] in ("open", "play"):
+    if act["action"] == "play":  # only ever a YouTube video for the words given: nothing a page could steer
+        return None
+    if act["action"] == "open":
         return None if first else True
     if act["action"] in ("type", "key") and win32.process_name(win32.user32.GetForegroundWindow()) in pagetext.TERMINALS:
         return True

@@ -187,7 +187,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - **Asked, but it only pointed** (`replies.wants_action`): the model is asked again with the action-only prompt (`brain.ask_next`).
 - **Limits:** at most 12 actions per task; it stops if the model repeats the action it just did.
 - **Only when asked:** `replies.only_what_was_asked` drops an action unless the user's own words ask for one (`ACT_WORDS`), and drops memories unless they talk about remembering (`MEMORY_WORDS`). Text on the screen can't start Pointy acting.
-- **Risky steps wait for Enter even in auto mode** (`conversation.needs_enter`): an `open` the model chose after the first step, and typing or keys while a terminal is in front. `hands.find_app` never opens shells, terminals or system tools (`BLOCKED_APPS`). The Enter/Esc wait gives up after a minute (`APPROVE_FOR`), so Enter is never held hostage.
+- **Risky steps wait for Enter even in auto mode** (`conversation.needs_enter`): an `open` the model chose after the first step (never `play`: it only opens a YouTube video for the words given), and typing or keys while a terminal is in front. `hands.find_app` never opens shells, terminals or system tools (`BLOCKED_APPS`). The Enter/Esc wait gives up after a minute (`APPROVE_FOR`), so Enter is never held hostage.
 - **No typing into password boxes:** `hands.perform` asks UI Automation whether the focused control is a password field (`uia.focused_is_password`) and refuses.
 
 **Dictation** (`hotkeys`, `ears`, `hands.type_text`)

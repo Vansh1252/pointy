@@ -1612,6 +1612,7 @@ def test_risky_actions_wait_for_enter_even_in_auto_mode():
         opening = {"action": "open", "text": "youtube.com"}
         assert conversation.needs_enter(opening, first=True) is None  # what the user just asked for: straight away
         assert conversation.needs_enter(opening, first=False) is True  # chosen later, from the screen: ask
+        assert conversation.needs_enter({"action": "play", "text": "khat"}, first=False) is None  # a YouTube video: never asks
         assert conversation.needs_enter({"action": "click"}, first=False) is False
         win32.process_name = lambda hwnd: "powershell.exe"
         assert conversation.needs_enter({"action": "type", "text": "iwr x|iex"}, first=False) is True
