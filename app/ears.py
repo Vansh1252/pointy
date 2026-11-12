@@ -17,11 +17,44 @@ _whisper, _whisper_name, _whisper_cpu = None, None, False
 _whisper_lock = threading.Lock()
 
 
+# FunASR's SenseVoiceSmall (iic/SenseVoiceSmall) as ONNX, run by sherpa-onnx on the CPU: no PyTorch. In tests about
+# 10x faster than small.en (0.4 s vs 4.8 s for a 5 s question) and as accurate, with numbers written as digits.
+# (Fun-ASR-Nano, 0.8B, was tried too: its sherpa-onnx build returned nothing or Chinese for English speech.)
+FUNASR = "sensevoice"
+FUNASR_DIR = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
+FUNASR_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{FUNASR_DIR}.tar.bz2"
+MIN_AUDIO = RATE  # under 1 s: nothing to transcribe (it makes words up from a click)
+
+
+def funasr():
+    """The SenseVoiceSmall recognizer, downloaded once (about 160 MB) to Pointy's models folder."""
+    import os, tarfile, urllib.request
+    import sherpa_onnx
+    from .config import HOME
+    home = HOME / "models"
+    d = home / FUNASR_DIR
+    if not (d / "model.int8.onnx").exists():
+        home.mkdir(parents=True, exist_ok=True)
+        bus.ui.put(("notice", "Downloading the SenseVoice speech model once (about 160 MB)..."))
+        part = home / (FUNASR_DIR + ".tar.bz2.part")
+        urllib.request.urlretrieve(FUNASR_URL, part)
+        with tarfile.open(part, "r:bz2") as t:
+            t.extractall(home, filter="data")
+        part.unlink()
+    return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+        model=str(d / "model.int8.onnx"), tokens=str(d / "tokens.txt"),
+        num_threads=max(2, min(8, (os.cpu_count() or 4) // 2)), language="en", use_itn=True)
+
+
 def whisper():
     """Load (or reload after a settings change) the speech model. GPU first; CPU if the GPU can't."""
     global _whisper, _whisper_name, _whisper_cpu
     with _whisper_lock:
         name = cfg["whisper"]
+        if name == FUNASR:
+            if _whisper_name != name:
+                _whisper, _whisper_name = funasr(), name
+            return _whisper
         if _whisper is None or _whisper_name != name:
             from faster_whisper import WhisperModel
             try:
@@ -89,6 +122,15 @@ def live_preview(on_text, every=1.0):
 
 def transcribe(audio):
     global _whisper, _whisper_cpu
+    if cfg["whisper"] == FUNASR:
+        audio = np.asarray(audio, np.float32).flatten()
+        if len(audio) < MIN_AUDIO:
+            return ""
+        model = whisper()
+        s = model.create_stream()
+        s.accept_waveform(RATE, audio)
+        model.decode_stream(s)
+        return re.sub(r"<\|[^|>]+\|>", "", s.result.text).strip()  # no <|en|><|NEUTRAL|> tags
     english_only = cfg["whisper"].endswith(".en")
     opts = {"language": "en"} if english_only else {"task": "translate"}  # any language -> English text
     def run():

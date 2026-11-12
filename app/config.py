@@ -45,7 +45,8 @@ MIN_TALK = 0.35  # seconds; a shorter hold is an accidental tap, not a question
 
 
 # ".en" models are English-only; the others hear any language and translate it to English
-WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "small", "medium", "large-v3"]
+WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "small", "medium", "large-v3",
+                 "sensevoice"]  # the last isn't Whisper: FunASR's SenseVoiceSmall (ears.FUNASR)
 RATE_RANGE = (-5, 5)
 DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b-instruct",
             "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "natural:en_US-lessac-medium", "rate": 0, "whisper": "small.en", "buddy": True,

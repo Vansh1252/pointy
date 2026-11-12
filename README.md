@@ -153,6 +153,8 @@ A small, fast model (`tiny.en`) shows your words live while you speak; the model
 
 Settings → Speech model. `small.en` is the default (about 6 s for a 7 s question on a 4-core laptop CPU). Use `small` or `medium` if you mix Hindi or another language into your English; they translate what you say into English for the model. `base.en` is faster but mishears more.
 
+`sensevoice` is FunASR's SenseVoiceSmall (downloaded once, about 160 MB, run on your PC by `sherpa-onnx`, no PyTorch). In tests it was about 10 times faster than `small.en` (0.4 s instead of 4.8 s for a 5-second question) and just as accurate, better in background noise, and it writes numbers as digits ("20 minutes", "3D"). It doesn't take Pointy's word hints, and anything under a second is ignored, so a click is never taken for a question.
+
 ## When something goes wrong
 Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard (and how loud), how long speech-to-text took, the model's answer and steps, how long the model took, and any errors. Check there first.
 
@@ -161,6 +163,6 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard (and how loud), ho
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 111 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 112 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
 
 The demo video is made with code, in [Remotion](https://www.remotion.dev): it recreates Pointy's look rather than recording the screen.

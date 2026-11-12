@@ -366,7 +366,7 @@ def save_settings(form):
     except Exception as e:
         log.exception("couldn't store API key")
         return send("note", f"Couldn't store the API key: {e}")
-    speech_on = d["speech"] and not cfg["speech"]
+    speech_on = d["speech"] and (not cfg["speech"] or d["whisper"] != cfg["whisper"])  # or a new speech model
     cfg.update(d)
     if speech_on:  # just turned on: download and load the speech models now, not on the first question
         threading.Thread(target=ears.whisper, daemon=True, name="warmup").start()

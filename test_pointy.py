@@ -1068,6 +1068,22 @@ class _FakeWhisper:
         self.calls += 1
         return [_Seg(self.text)], None
 
+def test_sensevoice_can_be_picked_and_transcribes():
+    class Stream:
+        def accept_waveform(self, rate, audio): self.got = (rate, len(audio))
+    class Nano:
+        def create_stream(self): return Stream()
+        def decode_stream(self, s): s.result = type("R", (), {"text": f"<|en|><|NEUTRAL|> heard {s.got[1]} samples at {s.got[0]} "})()
+    assert config.validate({**config.cfg, "whisper": "sensevoice"})["whisper"] == "sensevoice"
+    real = config.cfg["whisper"], ears.funasr, ears._whisper, ears._whisper_name
+    try:
+        ears.funasr = Nano
+        config.cfg["whisper"] = "sensevoice"
+        assert ears.transcribe(np.zeros((16000, 1), np.float32)) == "heard 16000 samples at 16000"
+        assert ears.transcribe(np.zeros((8000, 1), np.float32)) == ""  # under a second: a click, not a question
+    finally:
+        config.cfg["whisper"], ears.funasr, ears._whisper, ears._whisper_name = real
+
 def test_wake_word_only_reacts_to_its_name_after_speech():
     speech = [(np.full((1600, 1), 0.05, np.float32), True)] * 12
     def check(text, recent, quiet_for=1.0):
