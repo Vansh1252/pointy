@@ -15,6 +15,10 @@ mouth.speak = lambda *a, **k: None
 mouth.speak_wait = lambda text: None
 uia.controls_at = lambda x, y: []  # never read the real screen's controls
 uia.on_screen = lambda geom, limit=uia.MAX_LISTED: []  # nor its list of controls
+from app import skills
+skills.FILE = Path(tempfile.mkdtemp()) / "skills.json"  # never touch the real skills
+skills.FIND_EVERY = 0
+screen.mouse_monitor = lambda: GEOM
 from app import history
 history.FILE = Path(tempfile.mkdtemp()) / "history.jsonl"  # never touch the real chat log
 config.cfg.update(fast=False, setup_done=True, speech=True)
@@ -336,6 +340,47 @@ def test_next_action_picks_a_real_control_from_the_list():
         assert "rect" not in act and act["box"] == (0, 0, 5, 5)
     finally:
         uia.on_screen, llm.chat = real
+
+def test_a_task_done_once_is_saved_and_done_again_without_the_model():
+    assert skills.key("bro can you open my Gmail in it please") == skills.key("open my gmail") == "open my gmail"
+    step = [{"action": "click", "kind": "button", "name": "Send", "text": ""}]
+    for task in ("click it", "play the first song", "close this"):  # about what's on screen now: never saved
+        skills.save(task, step)
+        assert skills.find(task) is None
+    skills.save("open youtube in it and play khat in it", [{"action": "play", "text": "khat"}])
+    assert skills.find("open youtube and play khat") == [{"action": "play", "text": "khat"}]
+    compose = ((-1800, 100, -1700, 140), "button", "Compose")
+    on_screen, did, asked = [compose], [], []
+    nexts = iter([({"action": "click", "box": None, "text": "", "label": "Compose", "say": "", "rect": compose[0],
+                    "control": ("button", "Compose")}, GEOM),
+                  ({"action": "done", "box": None, "text": "", "label": "", "say": "Ready to write."}, GEOM),
+                  ({"action": "done", "box": None, "text": "", "label": "", "say": "Done the new way."}, GEOM)])
+    real = (hands.perform, brain.ask, brain.ask_next, uia.on_screen, screen.private_app, conversation.wait_for_go)
+    hands.perform = lambda act, rect: did.append((act["action"], act.get("text") or act["label"], rect))
+    brain.ask = lambda *a, **k: 1 / 0  # a saved skill never asks the model
+    brain.ask_next = lambda task, done: (asked.append(task), next(nexts))[1]
+    uia.on_screen = lambda geom, limit=uia.MAX_LISTED: on_screen
+    screen.private_app = lambda area=None: None
+    conversation.wait_for_go = lambda at, confirm=True: True
+    try:
+        first = replies.parse_reply(json.dumps({"say": "", "steps": [], "act": {
+            "action": "open", "bbox_2d": [], "text": "mail.google.com", "label": ""}}))
+        drain(); bus.cancel.clear()
+        conversation.act_loop("open my gmail and start an email", first, GEOM)  # the model's way, step by step
+        assert len(asked) == 2 and skills.find("open my gmail and start an email") == [
+            {"action": "open", "text": "mail.google.com"},
+            {"action": "click", "kind": "button", "name": "Compose", "text": ""}]
+        did.clear(); asked.clear(); drain()
+        conversation.answer("bro can you open my gmail and start an email please")  # again: no model at all
+        assert asked == [] and did == [("open", "mail.google.com", None), ("click", "Compose", (-1800.0, 100.0, -1700.0, 140.0))]
+        assert [d for k, d in drain() if k == "act_end"][0][0].startswith("Done, the same way as last time.")
+        on_screen.clear(); did.clear()  # the site changed: Compose is gone, so the model takes over from there
+        conversation.answer("open my gmail and start an email")
+        assert did == [("open", "mail.google.com", None)] and len(asked) == 1
+        assert [d for k, d in drain() if k == "act_end"][0][0].startswith("Done the new way.")
+    finally:
+        hands.perform, brain.ask, brain.ask_next, uia.on_screen, screen.private_app, conversation.wait_for_go = real
+        skills.FILE.unlink(missing_ok=True)  # no saved skill may leak into later checks
 
 def test_act_loop_waits_for_a_page_still_loading():
     did, nexts = [], iter([({"action": "stuck", "box": None, "text": "", "label": "", "say": "waiting for page"}, GEOM),

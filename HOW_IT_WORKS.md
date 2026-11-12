@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 107 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 108 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -34,6 +34,7 @@ Each module has one job. The groups below follow the path a question takes.
 | `bus.py` | What the threads share: the `ui` queue, the `jobs` and `task_jobs` queues, the conversation `history`, and the `cancel` / `paused` events. |
 | `win32.py` | Every direct Windows API call: DPI awareness, the clipboard, process names, the cursor and fullscreen detection. `OWN_PIDS` says which windows are Pointy's own (Electron's process id arrives in `POINTY_UI_PID`). |
 | `memory.py` | Lasting facts about the user, stored in `memory.json` and added to every request. |
+| `skills.py` | Tasks done before, saved as steps by control name and replayed without the model (`skills.json`). |
 | `history.py` | The chat log on disk (`history.jsonl`), shown in the panel after a restart. The model never sees it. |
 
 **Seeing, thinking and answering**
@@ -182,6 +183,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - **It picks real controls, not spots** (`uia.on_screen`, `uia.listing`): with each screenshot, `ask_next` sends a numbered list of the buttons, links and fields in the front window (Windows UI Automation, one cached query, about 0.3 s, up to 80 of them, including web pages in the user's own Chrome). The model answers with `"target"`, and Pointy acts on exactly that control's box. With no number, or one not in the list, it falls back to the model's box, snapped to the control under it. Teach mode uses the same list.
 - **Web jobs go straight to the result** (`prompts.WEB_LINKS`, in both prompts): one `open` of the address that has it (a search, Maps directions, an email draft, a translation, a calendar event), not a home page and clicking.
 - **Play** (`hands.play`, `web.first_video`): Pointy reads YouTube's results page itself, opens the top video (it starts playing) and ends the task without another look at the screen. If the model opened the results page for "play ...", `replies.play_not_search` turns it into a play.
+- **Skills: done once, done again without the model** (`skills.py`, `skills.json` in the settings folder). When a task ends well (the model says done, or a song plays), its steps are saved by control name ("click button Compose"), keyed by the request without filler words ("bro can you ... in it please"). Asking the same thing again replays them with no model call: each step finds its control by name in the live list (`skills.resolve`, a few tries while a page loads). If one isn't there, the model takes over from that point, and its way replaces the saved one. Not saved: steps at a guessed spot (no named control), and requests about what's on screen now ("click it", "play the first one").
 - **Asked, but it only pointed** (`replies.wants_action`): the model is asked again with the action-only prompt (`brain.ask_next`).
 - **Limits:** at most 12 actions per task; it stops if the model repeats the action it just did.
 - **Only when asked:** `replies.only_what_was_asked` drops an action unless the user's own words ask for one (`ACT_WORDS`), and drops memories unless they talk about remembering (`MEMORY_WORDS`). Text on the screen can't start Pointy acting.
@@ -280,6 +282,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 | `%APPDATA%\Pointy\config.json` | Settings (written atomically: to a temp file, then renamed) |
 | `%APPDATA%\Pointy\memory.json` | Memories |
 | `%APPDATA%\Pointy\reminders.json` | Pending reminders |
+| `%APPDATA%\Pointy\skills.json` | Saved skills: each task's steps (up to 200 tasks). Delete it to forget them all |
 | `%APPDATA%\Pointy\history.jsonl` | The chat log, one message per line (the last 3,000) |
 | `%APPDATA%\Pointy\pointy.log` | The log: what was heard, answers, timings and errors. Check here first when something goes wrong. |
 | `Documents\Pointy\Tasks\` | Files written by background tasks |
@@ -294,7 +297,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 107 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 108 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,

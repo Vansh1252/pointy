@@ -58,6 +58,13 @@ def grab_screen():
     return img, (mon["left"], mon["top"], img.width, img.height)
 
 
+def mouse_monitor():
+    """(left, top, width, height) of the monitor with the mouse, without taking a screenshot."""
+    with mss.MSS() as s:
+        m = monitor_at(s.monitors, *win32.cursor_pos())
+    return m["left"], m["top"], m["width"], m["height"]
+
+
 def encode(img, max_edge=MAX_EDGE):
     scale = min(1.0, max_edge / max(img.size))
     if scale < 1:

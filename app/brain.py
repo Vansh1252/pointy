@@ -169,8 +169,8 @@ def ask_next(task, done, system=prompts.NEXT_SYSTEM):
     act = replies.parse_act(data, allowed=(*prompts.ACTIONS, "done", "stuck"))
     target = data.get("target") if isinstance(data, dict) else None
     if isinstance(target, int) and not isinstance(target, bool) and 1 <= target <= len(controls):
-        rect, _, name = controls[target - 1]  # act on exactly that control, not on a guessed spot
-        act["rect"], act["label"] = tuple(float(v) for v in rect), act["label"] or name[:40]
+        rect, kind, name = controls[target - 1]  # act on exactly that control, not on a guessed spot
+        act["rect"], act["label"], act["control"] = tuple(float(v) for v in rect), act["label"] or name[:40], (kind, name)
     if act["action"] == "none":
         act["action"] = "stuck"
     return act, geom

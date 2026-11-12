@@ -22,6 +22,7 @@ from . import prompts
 from . import reminders
 from . import replies
 from . import screen
+from . import skills
 from . import tasks
 from . import teach
 from . import uia
@@ -96,14 +97,37 @@ def needs_enter(act, first):
     return bool(cfg["confirm_actions"])
 
 
-def act_loop(task, reply, geom):
-    """Do a task one action at a time: show it, wait for approval, do it, look again."""
-    act, done = reply["act"], []
+def act_loop(task, reply, geom, plan=None):
+    """Do a task one action at a time: show it, wait for approval, do it, look again. `plan`: a saved skill's steps,
+    done without the model while each step's control is on screen; the model takes over when one isn't."""
+    done, steps, learned = [], [], True  # steps: what was done, as a skill; learned: every step can be done again
+    plan = list(plan or [])
+
+    def next_act():
+        nonlocal plan
+        if plan:
+            got = skills.resolve(plan[0], bus.cancel)
+            if got:
+                plan.pop(0)
+                act, rect = got
+                act["rect"], act["from_skill"] = rect, True
+                return act, geom
+            plan = []  # the screen isn't what it was: the model works out the rest
+        return run_cancellable(lambda: brain.ask_next(task, done))
+
+    if plan:
+        result = next_act()
+        if result is None:
+            bus.ui.put(("act_end", ("Stopped.", [])))
+            return
+        act, geom = result
+    else:
+        act = reply["act"]
     replies.play_not_search(act, task)
     bus.ui.put(("state", "acting"))
     if reply["say"] and not replies.same_line(early["text"], reply["say"]):
         mouth.speak(reply["say"])
-    ending, waits = None, 0
+    ending, waits, success = None, 0, False
     for _ in range(MAX_ACTIONS):
         if bus.cancel.is_set():
             ending = "Stopped."
@@ -121,8 +145,9 @@ def act_loop(task, reply, geom):
         if act["action"] in ("done", "stuck", "none"):
             ending = act["say"] or ("Done." if act["action"] == "done" else
                                     "I'm not sure how to go on from here. Can you take it from here?")
+            success = act["action"] == "done"
             break
-        if done and replies.describe(act) == done[-1]:  # same action again: the last one changed nothing
+        if done and replies.describe(act) == done[-1] and not act.get("from_skill"):  # same action again: the last one changed nothing
             ending = f"I already did \"{done[-1]}\" and nothing changed, so I stopped there."
             break
         rect = act.get("rect") or uia.locate(act["box"], geom, act["label"])  # picked from the list: exact
@@ -146,11 +171,18 @@ def act_loop(task, reply, geom):
             break
         done.append(replies.describe(act))
         log.info("did: %s", done[-1] if act["action"] != "type" else f"type {len(act['text'])} characters")
+        step = skills.step_of(act)
+        learned = learned and step is not None
+        steps.append(step)
         if act["action"] == "play":  # the video opens playing: nothing left to do, and no slow look at the screen
             ending = f"Playing {played}." if played else f"I couldn't find \"{act['text']}\", so I opened YouTube's results for it."
+            success = bool(played)
+            break
+        if act.get("from_skill") and not plan:  # the saved skill's last step is done
+            ending, success = "Done, the same way as last time.", True
             break
         time.sleep(1.5)  # let the app react before looking again
-        result = run_cancellable(lambda: brain.ask_next(task, done))
+        result = next_act()
         if result is None:
             ending = "Stopped."
             break
@@ -158,6 +190,8 @@ def act_loop(task, reply, geom):
         log.info("next action: %s %r", act["action"], act["label"] or act["text"])
     else:
         ending = f"I stopped after {MAX_ACTIONS} actions. Tell me if you want me to keep going."
+    if success and learned and steps:
+        skills.save(task, steps)  # next time: no model, unless the screen has changed
     summary = ending + (f" ({len(done)} action{'s' if len(done) != 1 else ''})" if done else "")
     bus.remember_turn({"role": "assistant", "content": "Actions: " + "; ".join(done) + ". " + ending})
     mouth.speak(ending)
@@ -197,6 +231,12 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
     early["text"] = early["handle"] = None
     question["id"] += 1
     qid, stop = question["id"], threading.Event()
+    plan = skills.find(text) if may_act and not region and not extra else None
+    if plan:  # done this before: do it again the same way, without asking the model
+        log.info("doing %r from a saved skill (%d steps), without the model", text, len(plan))
+        bus.remember_turn({"role": "user", "content": text})
+        act_loop(text, {"say": "On it, the same way as last time.", "act": None}, None, plan=plan)
+        return
     on_say = lambda line: say_early(line, qid)  # noqa: E731
     result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra, on_say=on_say, stop=stop,
                                                   read_page=read_page), stop)
