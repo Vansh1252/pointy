@@ -294,7 +294,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,
-- the act-for-you loop (it waits for a page still loading, and "click it" or "play it" clicks even when the model only pointed), memory, circle detection, page-reading safety and the clipboard,
+- the act-for-you loop (it waits for a page still loading, and when asked to do something but the model only pointed, it asks the model for the action itself), memory, circle detection, page-reading safety and the clipboard,
 - search parsing, context trimming, sketch layout, streaming, the background agent and its folder sandbox,
 - fullscreen detection, and every engine event turned into JSON for the windows,
 - Fast mode routing, snapping to real controls, and teach mode waiting for each step,

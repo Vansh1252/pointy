@@ -263,17 +263,26 @@ def test_act_loop_does_actions_until_done():
     summary = [d for k, d in events if k == "act_end"][0][0]
     assert summary.startswith("Dark mode is on.") and "2 actions" in summary
 
-def test_asked_to_click_or_play_but_only_pointed_it_clicks():
-    def reply():
-        return replies.parse_reply(json.dumps({"say": "I'll click the first video.", "steps": [
-            {"say": "", "mark": "circle", "label": "First video", "bbox_2d": [100, 200, 300, 400]}]}))
-    r = replies.only_what_was_asked(reply(), "click on the first music so I can listen")
-    assert r["act"]["action"] == "click" and r["act"]["box"] == (100, 200, 300, 400) and r["steps"] == []
-    assert replies.only_what_was_asked(reply(), "play the first song")["act"]["action"] == "click"
-    for q in ("where do I click to play it?", "what's on my screen?"):  # asking how, or not asking: just point
-        r = replies.only_what_was_asked(reply(), q)
-        assert r["act"]["action"] == "none" and r["steps"]
-    assert replies.only_what_was_asked(reply(), "click it", may_act=False)["act"]["action"] == "none"
+def test_asked_to_do_it_but_the_model_only_pointed_asks_for_the_action():
+    pointed = lambda: {"say": "I'll open YouTube and play Khat.", "steps": [  # noqa: E731
+        {"say": "", "mark": "box", "label": "YouTube icon", "box": (0, 0, 10, 10)}], "act": replies.parse_act(None)}
+    assert replies.wants_action("can you open youtube and play khat", pointed())
+    assert replies.wants_action("click on the first music so I can listen", pointed())
+    for q in ("where do I click to play it?", "what's on my screen?", "how do I open settings"):
+        assert not replies.wants_action(q, pointed())
+    asked, started = [], []
+    real = brain.ask, brain.ask_next, conversation.act_loop
+    brain.ask = lambda text, past, region=None, on_say=None, **kw: (pointed(), GEOM)
+    brain.ask_next = lambda task, done: (asked.append(task), ({"action": "open", "box": None, "label": "", "say": "",
+                                         "text": "youtube.com/results?search_query=khat"}, GEOM))[1]
+    conversation.act_loop = lambda task, reply, geom: started.append(reply["act"]["text"])
+    try:
+        drain(); bus.cancel.clear()
+        conversation.answer("can you open youtube and play khat")
+        conversation.answer("click it", may_act=False)  # quick actions: someone else's words never act
+    finally:
+        brain.ask, brain.ask_next, conversation.act_loop = real
+    assert asked == ["can you open youtube and play khat"] and started == ["youtube.com/results?search_query=khat"]
 
 def test_act_loop_waits_for_a_page_still_loading():
     did, nexts = [], iter([({"action": "stuck", "box": None, "text": "", "label": "", "say": "waiting for page"}, GEOM),

@@ -318,7 +318,9 @@ You see the screen as it is now. Reply with ONLY a JSON object:
   field at bbox_2d), "key" (presses "text", e.g. "enter", "ctrl+s"), "scroll_down", "scroll_up",
   "done" when the task is finished, or "stuck" when you can't see how to continue. If the page is still
   loading, answer "stuck" with "say": "waiting for page" and you will be asked again.
-  To play a song or video from search results, click the first matching video's title or thumbnail.
+  To search a site or play a song or video, "open" its search page in one step instead of typing in it:
+  "youtube.com/results?search_query=khat+song", "google.com/search?q=..." (words joined with +). Then, to
+  play it, click the first matching video's title or thumbnail.
 - "bbox_2d": where to act, on a 0-1000 scale of the screenshot; [] for open, key, done and stuck.
 - "say": one short sentence for the user, e.g. "Opening Settings." or, when done, what you did.
 - "label": 1-4 words naming what you act on.

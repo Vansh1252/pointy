@@ -130,8 +130,9 @@ def act_loop(task, reply, geom):
             break
         confirm = needs_enter(act, first=not done)
         bus.ui.put(("act_preview", (act, rect, confirm)))
-        if act["say"]:
-            mouth.speak(act["say"])
+        line = act["say"] + (" Press Enter to go ahead." if confirm else "")  # the hint on screen is easy to miss
+        if line.strip():
+            mouth.speak(line.strip())
         if confirm is not None and not wait_for_go(win32.cursor_pos(), confirm):
             ending = "Stopped."
             break
@@ -245,6 +246,16 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
         bus.task_jobs.put(reply["task"])
         if bus.task_running.is_set():
             bus.ui.put(("notice_quiet", "Another background task is running; this one starts when it's done."))
+    if may_act and replies.wants_action(text, reply):  # asked to do it, but the reply only pointed or talked
+        log.info("asked to do something but the reply does nothing: asking for the action itself")
+        bus.ui.put(("state", "thinking"))
+        result = run_cancellable(lambda: brain.ask_next(text, []))
+        if result is None:
+            bus.ui.put(("state", bus.rest_state()))
+            return
+        act, now = result
+        if act["action"] in prompts.ACTIONS:
+            reply["act"], reply["steps"], geom = act, [], now
     if (reply.get("act") or {}).get("action") in prompts.ACTIONS:
         act_loop(text, reply, geom)
     elif teach.wants(text, reply):
