@@ -176,8 +176,8 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 **Act for you** (`conversation.act_loop`, `hands.perform`)
 - The model gives one action at a time. Pointy circles the target and waits:
-  - **Ask mode** (the default): **Enter** does the action, **Esc** stops. While Pointy is waiting, `hotkeys.key_filter` keeps those two keys from reaching your app.
-  - **Auto mode:** the action runs after 1.5 s, unless you press Esc or move the mouse.
+  - **Ask mode** ("Ask before each action" in Settings): **Enter** does the action, **Esc** stops. While Pointy is waiting, `hotkeys.key_filter` keeps those two keys from reaching your app.
+  - **Auto mode** (the default): the action runs after 1.5 s, unless you press Esc or move the mouse.
 - After each action, Pointy takes a new screenshot and `brain.ask_next` chooses the next action.
 - **Limits:** at most 12 actions per task; it stops if the model repeats the action it just did.
 - **Only when asked:** `replies.only_what_was_asked` drops an action unless the user's own words ask for one (`ACT_WORDS`), and drops memories unless they talk about remembering (`MEMORY_WORDS`). Text on the screen can't start Pointy acting.
@@ -263,7 +263,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 ## Safety rules
 
 - Pointy's own windows are left out of screenshots (Electron's `setContentProtection`, which is `WDA_EXCLUDEFROMCAPTURE`), so the model never sees the buddy or the notch, and never clicks them.
-- Every action needs Enter by default. Auto mode stops when the mouse moves.
+- Actions run on their own by default, after a 1.5 s chance to stop them (Esc or a mouse move). Ask mode needs Enter for each.
 - Page reading only runs in allowlisted apps, and only when the right window is in front.
 - Background tasks can only search, read web pages, and write inside their own folder.
 - Pages Pointy builds ("make me...") run sandboxed in their own session with no internet, no files and no way to reach Pointy.
