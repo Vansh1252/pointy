@@ -289,6 +289,24 @@ def test_asked_to_do_it_but_the_model_only_pointed_asks_for_the_action():
         brain.ask, brain.ask_next, conversation.act_loop = real
     assert asked == ["can you open youtube and play khat"] and started == ["youtube.com/results?search_query=khat"]
 
+def test_asked_to_make_it_but_the_reply_refused_or_was_cut_off_makes_it_anyway():
+    talked = lambda say: {"say": say, "steps": [], "act": replies.parse_act(None), "sketch": None}  # noqa: E731
+    assert replies.wants_make("make a 3D solar system", talked("I can't create 3D scenes."))
+    assert replies.wants_make("draw, make a solar system", talked("Here's a 3D solar system."))
+    assert not replies.wants_make("make a 3D solar system", {**talked("ok"), "make": "A 3D solar system"})
+    assert not replies.wants_make("make this email shorter", talked("Sure."))
+    assert not replies.wants_make("make a solar system", {**talked("ok"), "sketch": {"kind": "picture"}})
+    made = []
+    real = brain.ask, conversation.make
+    brain.ask = lambda text, past, region=None, on_say=None, **kw: (talked("I can't make 3D scenes here."), GEOM)
+    conversation.make = lambda what, intro, page=None: made.append((what, intro))
+    try:
+        drain(); bus.cancel.clear()
+        conversation.answer("make a 3D solar system")
+    finally:
+        brain.ask, conversation.make = real
+    assert made == [("make a 3D solar system", "Here it comes.")]
+
 def test_play_opens_the_top_youtube_video_and_ends_the_task():
     page = ('{"adSlotRenderer":{"videoId":"AAAAAAAAAAA"}},{"videoRenderer":{"videoId":"LUgpPmj6nR8","thumbnail":{},'
             '"title":{"runs":[{"text":"Navjot Ahuja - Khat \\u0026 More (Official Audio)"}]}}},'

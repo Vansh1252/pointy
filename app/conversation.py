@@ -295,6 +295,9 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
     if may_act and replies.wants_page_change(text, reply, bus.last_page, time.monotonic()):
         log.info("changing the page just made (%r) as asked", bus.last_page.get("title"))
         reply.update(make=text, edit=True, steps=[], act=replies.parse_act(None))
+    elif may_act and replies.wants_make(text, reply):  # asked to make it, but the reply was cut off or refused
+        log.info("asked to make something but the reply makes nothing: making it anyway")
+        reply.update(make=text, say="Here it comes.", steps=[], sketch=None)
     if may_act and replies.wants_action(text, reply):  # asked to do it, but the reply only pointed or talked
         log.info("asked to do something but the reply does nothing: asking for the action itself")
         bus.ui.put(("state", "thinking"))

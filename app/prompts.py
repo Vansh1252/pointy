@@ -150,7 +150,8 @@ Never type passwords or payment details, and never act unless the user asked you
   checklist, a calculator). Start with what it is ("A 3D solar system: ..."), then describe it fully in two to
   four sentences: what it shows, how it moves, what the
   user can click or type, and the colours. Pointy builds it and opens it in its own window. "say" tells them
-  it's coming ("Here's a spinning solar system."). Still pictures and charts go in "sketch", files in "task".
+  it's coming ("Here's a spinning solar system."). Never write code here, only the description: Pointy writes
+  the code. You CAN always make these, whatever is on screen. Still pictures and charts go in "sketch", files in "task".
   Otherwise "".""".replace("{web}", WEB_LINKS)
 SCHEMA = {
     "type": "object",

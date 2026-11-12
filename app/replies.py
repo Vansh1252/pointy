@@ -255,6 +255,21 @@ def wants_page_change(question, reply, page, now):
             and bool(CHANGE_WORDS.search(question)) and not NEW_THING.search(question) and bool(named & said))
 
 
+MAKE_ASK = re.compile(r"\b(make|build|create|generate)\b", re.I)
+LIVE_THING = re.compile(r"\b(3d|three ?d|solar system|planets?|animat\w*|simulat\w*|spinning|rotating|orbit\w*|game|"
+                        r"spaceship|rocket|galaxy|timer|stopwatch|calculator|converter|checklist|tool|scene|model)\b", re.I)
+MOVING = re.compile(r"\b(3d|three ?d|animat\w*|simulat\w*|spinning|rotating|moving|game)\b", re.I)
+
+
+def wants_make(question, reply):
+    """Asked to make something live ("make a 3D solar system") but the reply makes nothing: it was cut off, or
+    the small model talked itself out of it ("I can't create 3D scenes") after an earlier failed try."""
+    busy = any(reply.get(k) for k in ("make", "search", "task")) or \
+        (reply.get("act") or {}).get("action") in prompts.ACTIONS
+    drew = (reply.get("sketch") or {}).get("kind", "none") != "none" and not MOVING.search(question)
+    return not busy and not drew and bool(MAKE_ASK.search(question)) and bool(LIVE_THING.search(question))
+
+
 def wants_action(question, reply):
     """The user asked Pointy to do something, and the reply does nothing (it only pointed or talked)."""
     busy = any(reply.get(k) for k in ("make", "search", "task", "watch", "remind", "sketch", "draw"))
