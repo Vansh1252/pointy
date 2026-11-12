@@ -108,6 +108,55 @@ def snap(guess, label="", probe=None):
     return tuple(float(v) for v in best[0])
 
 
+# What the model sees in the list, by control type. Text, images and panels are left out: they aren't acted on.
+KINDS = {50000: "button", 50002: "checkbox", 50003: "dropdown", 50004: "field", 50005: "link", 50007: "item",
+         50011: "menu item", 50013: "option", 50015: "slider", 50019: "tab", 50024: "item", 50029: "item",
+         50031: "button"}
+MAX_LISTED = 80  # enough for a page of results; each one costs the model ~10 tokens to read
+
+
+def on_screen(geom, limit=MAX_LISTED):
+    """The buttons, links and fields in the front window that are on the captured monitor, in reading order:
+    [(rect, kind, name)]. One cached query, so even a busy web page takes well under a second."""
+    left, top, w, h = geom
+    try:
+        uia, mod, _ = _automation()
+        root = uia.ElementFromHandle(win32.user32.GetForegroundWindow())
+        if not root or root.CurrentProcessId in win32.OWN_PIDS:
+            return []
+        req = uia.CreateCacheRequest()
+        for prop in (30005, 30003, 30001):  # name, control type, bounding rectangle
+            req.AddProperty(prop)
+        visible = uia.CreatePropertyCondition(30022, False)  # IsOffscreen = False
+        found = root.FindAllBuildCache(4, visible, req)  # 4 = all descendants
+    except Exception:
+        log.exception("couldn't list the controls on screen")
+        return []
+    out, seen = [], set()
+    for i in range(found.Length if found else 0):
+        el = found.GetElement(i)
+        kind, name = KINDS.get(el.CachedControlType), " ".join((el.CachedName or "").split())
+        r = el.CachedBoundingRectangle
+        rect = (r.left, r.top, r.right, r.bottom)
+        if (not kind or not name or rect[2] - rect[0] < 4 or rect[3] - rect[1] < 4 or (name, rect) in seen
+                or rect[2] <= left or rect[0] >= left + w or rect[3] <= top or rect[1] >= top + h):
+            continue
+        seen.add((name, rect))
+        out.append((rect, kind, name))
+    out.sort(key=lambda c: (round(c[0][1] / 16), c[0][0]))  # rows, then left to right
+    return out[:limit]
+
+
+def listing(controls, geom):
+    """The list as the model reads it: number, kind, name and where it is on the 0-1000 screenshot scale."""
+    left, top, w, h = geom
+    lines = []
+    for i, (r, kind, name) in enumerate(controls, 1):
+        x, y = round(((r[0] + r[2]) / 2 - left) / w * 1000), round(((r[1] + r[3]) / 2 - top) / h * 1000)
+        lines.append(f'{i}. {kind} "{name[:70]}" at ({x}, {y})')
+    return "\n".join(lines)
+
+
 def focused_is_password():
     """Whether the keyboard focus is in a password box (UI Automation knows, whatever the app looks like)."""
     try:

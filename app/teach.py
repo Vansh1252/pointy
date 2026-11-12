@@ -38,7 +38,7 @@ def first_step(st, geom):
 
 
 def next_step(act, geom):
-    rect = uia.locate(act["box"], geom, act["label"]) if act["action"] in prompts.POINTER_ACTIONS else None
+    rect = (act.get("rect") or uia.locate(act["box"], geom, act["label"])) if act["action"] in prompts.POINTER_ACTIONS else None
     return {"action": act["action"], "say": act["say"] or replies.describe(act) + ".", "label": act["label"],
             "rect": rect, "mark": "box" if act["action"] == "type" else "circle", "done": replies.describe(act)}
 

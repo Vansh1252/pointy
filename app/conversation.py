@@ -125,7 +125,7 @@ def act_loop(task, reply, geom):
         if done and replies.describe(act) == done[-1]:  # same action again: the last one changed nothing
             ending = f"I already did \"{done[-1]}\" and nothing changed, so I stopped there."
             break
-        rect = uia.locate(act["box"], geom, act["label"])
+        rect = act.get("rect") or uia.locate(act["box"], geom, act["label"])  # picked from the list: exact
         if act["action"] in prompts.POINTER_ACTIONS and rect is None:
             ending = f"I can't see where to {replies.describe(act).lower()}."
             break

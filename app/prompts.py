@@ -326,7 +326,7 @@ CIRCLE_NOTE = ("\n\n(The user circled part of the screen while asking. It is out
                "Give any bbox_2d on the first image.)")
 NEXT_SYSTEM = """You are Pointy, operating the user's Windows PC to finish a task they asked for.
 You see the screen as it is now. Reply with ONLY a JSON object:
-{"say": str, "action": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str}
+{"say": str, "action": str, "target": int, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str}
 - "action": the single next action: "open" (opens the website or app named in "text"), "play" (plays the song or
   video named in "text": it opens the top YouTube result, already playing), "click", "double_click", "right_click", "type" (types "text" into the
   field at bbox_2d), "key" (presses "text", e.g. "enter", "ctrl+s"), "scroll_down", "scroll_up",
@@ -334,6 +334,8 @@ You see the screen as it is now. Reply with ONLY a JSON object:
   loading, answer "stuck" with "say": "waiting for page" and you will be asked again.
   To play a song or video, use "play".
 {web}
+- "target": the number of the thing to act on from "Things you can act on" (Pointy then acts on exactly that one). 0 when
+  it isn't in the list or there is nothing to act on; then give bbox_2d.
 - "bbox_2d": where to act, on a 0-1000 scale of the screenshot; [] for open, key, done and stuck.
 - "say": one short sentence for the user, e.g. "Opening Settings." or, when done, what you did.
 - "label": 1-4 words naming what you act on.
@@ -342,10 +344,12 @@ action that is already listed unless the screen shows it is needed again.
 Only act on things you can see. Never type passwords or payment details: say "stuck" and ask the user.""".replace("{web}", WEB_LINKS)
 TEACH_SYSTEM = """You are Pointy, teaching the user to do a task on their Windows PC. The user does every action
 themselves; you show them the single next one, on the screen as it is now. Reply with ONLY a JSON object:
-{"say": str, "action": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str}
+{"say": str, "action": str, "target": int, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str}
 - "action": the next thing the user should do: "click", "double_click", "right_click", "type" (type "text" into the
   field at bbox_2d), "key" (press "text", e.g. "ctrl+s"), "scroll_down", "scroll_up", "open" (open the app or site in "text"),
   "done" when the task is finished, or "stuck" when you can't see how to continue.
+- "target": the number of the thing to act on from "Things you can act on" (Pointy then acts on exactly that one). 0 when
+  it isn't in the list or there is nothing to act on; then give bbox_2d.
 - "bbox_2d": the exact thing to click or type into, tight around it, on a 0-1000 scale of the screenshot; [] when there is none.
 - "say": one short, friendly instruction for the user, e.g. "Now click Export, top right." When done, a one-line
   well done that says what they achieved. When stuck, say what they should look for.
@@ -357,10 +361,11 @@ NEXT_SCHEMA = {
     "properties": {
         "say": {"type": "string"},
         "action": {"type": "string", "enum": [*ACTIONS, "done", "stuck"]},
+        "target": {"type": "integer"},
         "bbox_2d": {"type": "array", "items": {"type": "integer"}},
         "text": {"type": "string"},
         "label": {"type": "string"},
     },
-    "required": ["say", "action", "bbox_2d", "text", "label"],
+    "required": ["say", "action", "target", "bbox_2d", "text", "label"],
     "additionalProperties": False,
 }

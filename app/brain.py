@@ -13,6 +13,7 @@ from . import reminders
 from . import replies
 from . import screen
 from . import sketches
+from . import uia
 from . import win32
 from .config import cfg
 
@@ -151,18 +152,25 @@ def ask(text, past, region=None, extra="", reuse_page=False, on_say=None, stop=N
 
 def ask_next(task, done, system=prompts.NEXT_SYSTEM):
     b64, geom = screen.screenshot()
+    controls = uia.on_screen(geom)  # the real buttons, links and fields: the model picks one by number
+    things = f"Things you can act on (give the number as \"target\"):\n{uia.listing(controls, geom)}\n\n" if controls else ""
     progress = "\n".join(f"{i}. {d}" for i, d in enumerate(done, 1)) or "nothing yet"
     raw = llm.chat({
         "model": settings()["model"],
         "messages": [{"role": "system", "content": system + memory.memory_prompt()}, {"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-            {"type": "text", "text": f"Task: {task}\nDone so far:\n{progress}\nWhat is the next action?"}]}],
+            {"type": "text", "text": f"{things}Task: {task}\nDone so far:\n{progress}\nWhat is the next action?"}]}],
         "response_format": {"type": "json_schema", "json_schema": {"name": "next", "schema": prompts.NEXT_SCHEMA}},
         "temperature": 0.1,
         "max_tokens": 300,
         "stream": False,
     }, settings())
-    act = replies.parse_act(replies.repair_json(raw) or {}, allowed=(*prompts.ACTIONS, "done", "stuck"))
+    data = replies.repair_json(raw) or {}
+    act = replies.parse_act(data, allowed=(*prompts.ACTIONS, "done", "stuck"))
+    target = data.get("target") if isinstance(data, dict) else None
+    if isinstance(target, int) and not isinstance(target, bool) and 1 <= target <= len(controls):
+        rect, _, name = controls[target - 1]  # act on exactly that control, not on a guessed spot
+        act["rect"], act["label"] = tuple(float(v) for v in rect), act["label"] or name[:40]
     if act["action"] == "none":
         act["action"] = "stuck"
     return act, geom

@@ -14,6 +14,7 @@ screen.screenshot = lambda: ("ZmFrZQ==", GEOM)  # never touch the real screen
 mouth.speak = lambda *a, **k: None
 mouth.speak_wait = lambda text: None
 uia.controls_at = lambda x, y: []  # never read the real screen's controls
+uia.on_screen = lambda geom, limit=uia.MAX_LISTED: []  # nor its list of controls
 from app import history
 history.FILE = Path(tempfile.mkdtemp()) / "history.jsonl"  # never touch the real chat log
 config.cfg.update(fast=False, setup_done=True, speech=True)
@@ -317,6 +318,24 @@ def test_play_opens_the_top_youtube_video_and_ends_the_task():
     replies.play_not_search(act, "search youtube for lofi")  # asked to search: the results page is right
     assert act["action"] == "open"
     assert replies.wants_action("search amazon for running shoes", {"act": replies.parse_act(None)})
+
+def test_next_action_picks_a_real_control_from_the_list():
+    controls = [((-1900, 10, -1800, 40), "field", "Search"), ((-1500, 300, -1100, 360), "link", "Navjot Ahuja - Khat")]
+    listed = uia.listing(controls, GEOM)
+    assert listed == '1. field "Search" at (36, 23)\n2. link "Navjot Ahuja - Khat" at (323, 306)'
+    sent, answers = [], iter(['{"say": "", "action": "click", "target": 2, "bbox_2d": [0, 0, 5, 5], "text": "", "label": ""}',
+                              '{"say": "", "action": "click", "target": 9, "bbox_2d": [0, 0, 5, 5], "text": "", "label": "X"}'])
+    real = uia.on_screen, llm.chat
+    uia.on_screen = lambda geom, limit=uia.MAX_LISTED: controls
+    llm.chat = lambda body, s=None, **kw: (sent.append(body), next(answers))[1]
+    try:
+        act, _ = brain.ask_next("play the first video", [])
+        assert act["rect"] == (-1500.0, 300.0, -1100.0, 360.0) and act["label"] == "Navjot Ahuja - Khat"
+        assert listed in sent[0]["messages"][1]["content"][1]["text"]
+        act, _ = brain.ask_next("play the first video", [])  # a number that isn't in the list: use its box instead
+        assert "rect" not in act and act["box"] == (0, 0, 5, 5)
+    finally:
+        uia.on_screen, llm.chat = real
 
 def test_act_loop_waits_for_a_page_still_loading():
     did, nexts = [], iter([({"action": "stuck", "box": None, "text": "", "label": "", "say": "waiting for page"}, GEOM),

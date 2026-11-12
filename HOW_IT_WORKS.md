@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 105 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 107 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -179,6 +179,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
   - **Ask mode** ("Ask before each action" in Settings): **Enter** does the action, **Esc** stops. While Pointy is waiting, `hotkeys.key_filter` keeps those two keys from reaching your app.
   - **Auto mode** (the default): the action runs after 1.5 s, unless you press Esc or move the mouse.
 - After each action, Pointy takes a new screenshot and `brain.ask_next` chooses the next action.
+- **It picks real controls, not spots** (`uia.on_screen`, `uia.listing`): with each screenshot, `ask_next` sends a numbered list of the buttons, links and fields in the front window (Windows UI Automation, one cached query, about 0.3 s, up to 80 of them, including web pages in the user's own Chrome). The model answers with `"target"`, and Pointy acts on exactly that control's box. With no number, or one not in the list, it falls back to the model's box, snapped to the control under it. Teach mode uses the same list.
 - **Web jobs go straight to the result** (`prompts.WEB_LINKS`, in both prompts): one `open` of the address that has it (a search, Maps directions, an email draft, a translation, a calendar event), not a home page and clicking.
 - **Play** (`hands.play`, `web.first_video`): Pointy reads YouTube's results page itself, opens the top video (it starts playing) and ends the task without another look at the screen. If the model opened the results page for "play ...", `replies.play_not_search` turns it into a play.
 - **Asked, but it only pointed** (`replies.wants_action`): the model is asked again with the action-only prompt (`brain.ask_next`).
@@ -293,7 +294,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 105 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 107 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,
