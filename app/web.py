@@ -4,6 +4,7 @@ from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlencode, urlparse
 import ipaddress
+import json
 import logging
 import re
 import socket
@@ -47,6 +48,26 @@ def _get(url, timeout=8):
         if "html" not in (r.headers.get("Content-Type") or "text/html"):
             return ""  # a PDF, image or download: nothing to read here
         return r.read(1_500_000).decode(r.headers.get_content_charset() or "utf-8", "replace")
+
+
+FIRST_VIDEO = re.compile(r'"videoRenderer":\{"videoId":"([\w-]{11})".*?"title":\{"runs":\[\{"text":"(.*?)"', re.S)
+
+
+def first_video(query):
+    """The top YouTube result for a search: (watch address, title), or None. Ads aren't videoRenderers."""
+    try:
+        page = _get("https://www.youtube.com/results?" + urlencode({"search_query": query}), timeout=10)
+    except (OSError, ValueError):
+        log.exception("YouTube search failed")
+        return None
+    m = FIRST_VIDEO.search(page[:1_500_000])
+    if not m:
+        return None
+    try:
+        title = json.loads(f'"{m.group(2)}"')  # JSON escapes: "Rock & Roll"
+    except ValueError:
+        title = m.group(2)
+    return f"https://www.youtube.com/watch?v={m.group(1)}", title.strip()
 
 
 def _strip_tags(fragment):

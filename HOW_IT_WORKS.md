@@ -179,6 +179,9 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
   - **Ask mode** ("Ask before each action" in Settings): **Enter** does the action, **Esc** stops. While Pointy is waiting, `hotkeys.key_filter` keeps those two keys from reaching your app.
   - **Auto mode** (the default): the action runs after 1.5 s, unless you press Esc or move the mouse.
 - After each action, Pointy takes a new screenshot and `brain.ask_next` chooses the next action.
+- **Web jobs go straight to the result** (`prompts.WEB_LINKS`, in both prompts): one `open` of the address that has it (a search, Maps directions, an email draft, a translation, a calendar event), not a home page and clicking.
+- **Play** (`hands.play`, `web.first_video`): Pointy reads YouTube's results page itself, opens the top video (it starts playing) and ends the task without another look at the screen. If the model opened the results page for "play ...", `replies.play_not_search` turns it into a play.
+- **Asked, but it only pointed** (`replies.wants_action`): the model is asked again with the action-only prompt (`brain.ask_next`).
 - **Limits:** at most 12 actions per task; it stops if the model repeats the action it just did.
 - **Only when asked:** `replies.only_what_was_asked` drops an action unless the user's own words ask for one (`ACT_WORDS`), and drops memories unless they talk about remembering (`MEMORY_WORDS`). Text on the screen can't start Pointy acting.
 - **Risky steps wait for Enter even in auto mode** (`conversation.needs_enter`): an `open` the model chose after the first step, and typing or keys while a terminal is in front. `hands.find_app` never opens shells, terminals or system tools (`BLOCKED_APPS`). The Enter/Esc wait gives up after a minute (`APPROVE_FOR`), so Enter is never held hostage.

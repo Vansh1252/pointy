@@ -89,7 +89,7 @@ def needs_enter(act, first):
     Opening what the user just asked for ("open YouTube") goes straight ahead. Anything the model chose later,
     from what's on the screen (which a web page can try to steer), waits for Enter when it could do harm, even in
     auto mode: opening something, or typing and pressing keys in a terminal."""
-    if act["action"] == "open":
+    if act["action"] in ("open", "play"):
         return None if first else True
     if act["action"] in ("type", "key") and win32.process_name(win32.user32.GetForegroundWindow()) in pagetext.TERMINALS:
         return True
@@ -99,6 +99,7 @@ def needs_enter(act, first):
 def act_loop(task, reply, geom):
     """Do a task one action at a time: show it, wait for approval, do it, look again."""
     act, done = reply["act"], []
+    replies.play_not_search(act, task)
     bus.ui.put(("state", "acting"))
     if reply["say"] and not replies.same_line(early["text"], reply["say"]):
         mouth.speak(reply["say"])
@@ -139,12 +140,15 @@ def act_loop(task, reply, geom):
         bus.ui.put(("act_clear", None))
         time.sleep(0.15)
         try:
-            hands.perform(act, rect)
+            played = hands.perform(act, rect)
         except RuntimeError as e:  # e.g. a password box, or nothing to open: end the task properly, saying why
             ending = str(e)
             break
         done.append(replies.describe(act))
         log.info("did: %s", done[-1] if act["action"] != "type" else f"type {len(act['text'])} characters")
+        if act["action"] == "play":  # the video opens playing: nothing left to do, and no slow look at the screen
+            ending = f"Playing {played}." if played else f"I couldn't find \"{act['text']}\", so I opened YouTube's results for it."
+            break
         time.sleep(1.5)  # let the app react before looking again
         result = run_cancellable(lambda: brain.ask_next(task, done))
         if result is None:

@@ -7,8 +7,23 @@ MAX_SHAPES = 8
 NODE_KINDS = ("flow", "timeline", "mindmap")  # diagrams narrated part by part, each drawn while its sentence is spoken
 SKETCH_KINDS = (*NODE_KINDS, "bars", "pie", "line", "picture")
 MAX_TRANSLATE = 25  # blocks of on-screen text translated in one answer
-ACTIONS = ("open", "click", "double_click", "right_click", "type", "key", "scroll_down", "scroll_up")
+ACTIONS = ("open", "play", "click", "double_click", "right_click", "type", "key", "scroll_down", "scroll_up")
 POINTER_ACTIONS = ("click", "double_click", "right_click")  # these need a place on screen
+# Web jobs go straight to the address with the result, in one "open", instead of a home page and clicking around.
+WEB_LINKS = """  For anything on the web, "open" the address that goes straight to the result, in one step: never open a
+  home page and then click and type in it like a person would. Words joined with +:
+  - search: "google.com/search?q=best+laptops", "youtube.com/results?search_query=lofi+music",
+    "amazon.in/s?k=shoes", "flipkart.com/search?q=shoes", "github.com/search?q=pointy",
+    "open.spotify.com/search/khat", "news.google.com/search?q=india", "google.com/search?tbm=isch&q=cats" (images)
+  - an article or page: "en.wikipedia.org/wiki/Black_hole"; or just the words ("pytorch docs") to open the
+    top web result
+  - places and routes: "google.com/maps/search/coffee+near+me",
+    "google.com/maps/dir/?api=1&origin=Pune&destination=Mumbai"
+  - weather, prices, scores: "google.com/search?q=weather+in+pune"
+  - translate: "translate.google.com/?sl=auto&tl=hi&text=good+morning"
+  - write an email (they press Send): "mail.google.com/mail/?view=cm&to=a@b.com&su=Hello&body=Hi+there"
+  - a WhatsApp message (they pick the chat): "wa.me/?text=On+my+way"
+  - a calendar event: "calendar.google.com/calendar/render?action=TEMPLATE&text=Call&dates=20261112T100000/20261112T110000\""""
 SYSTEM = """You are Pointy, a friendly helper that lives next to the user's cursor on Windows.
 You get a screenshot of their screen and what they just said (spoken, so words may be misheard).
 
@@ -60,13 +75,11 @@ and only mark what is visible now.
   of several actions ("play X": search, then click the first video) only needs its first action now.
   Steps only point; they never click. If "say" says you are doing something ("I'll click it", "Playing it
   now"), "act" must do it.
-  To play a song or video: if it's on screen, "click" it; otherwise "open"
-  "youtube.com/results?search_query=..." with its name.
+  To play a song or video: if it's on screen, "click" it; otherwise "play" with "text" what to play
+  ("khat navjot ahuja", "lofi music"): Pointy opens the top YouTube result and it starts playing.
   "action": "open" opens a website or an app in one step: "text" is the web address ("youtube.com") or the
   app's name ("Spotify", "Notepad"). Always use "open" to open or go to a site or app - never click around for it.
-  To search a site for them ("search YouTube for lofi music", "google best laptops", "find shoes on Amazon"),
-  "open" its search page: "youtube.com/results?search_query=lofi+music", "google.com/search?q=best+laptops",
-  "amazon.in/s?k=shoes", "en.wikipedia.org/w/index.php?search=black+holes" (words joined with +).
+{web}
   "click", "double_click", "right_click", "type" (types "text" into the field at bbox_2d),
   "key" (presses "text", e.g. "enter", "ctrl+s"), "scroll_down" or "scroll_up".
   "bbox_2d": where to act, on the same 0-1000 scale; "label": 1-4 words naming it.
@@ -138,7 +151,7 @@ Never type passwords or payment details, and never act unless the user asked you
   four sentences: what it shows, how it moves, what the
   user can click or type, and the colours. Pointy builds it and opens it in its own window. "say" tells them
   it's coming ("Here's a spinning solar system."). Still pictures and charts go in "sketch", files in "task".
-  Otherwise ""."""
+  Otherwise "".""".replace("{web}", WEB_LINKS)
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -314,19 +327,19 @@ CIRCLE_NOTE = ("\n\n(The user circled part of the screen while asking. It is out
 NEXT_SYSTEM = """You are Pointy, operating the user's Windows PC to finish a task they asked for.
 You see the screen as it is now. Reply with ONLY a JSON object:
 {"say": str, "action": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str}
-- "action": the single next action: "open" (opens the website or app named in "text"), "click", "double_click", "right_click", "type" (types "text" into the
+- "action": the single next action: "open" (opens the website or app named in "text"), "play" (plays the song or
+  video named in "text": it opens the top YouTube result, already playing), "click", "double_click", "right_click", "type" (types "text" into the
   field at bbox_2d), "key" (presses "text", e.g. "enter", "ctrl+s"), "scroll_down", "scroll_up",
   "done" when the task is finished, or "stuck" when you can't see how to continue. If the page is still
   loading, answer "stuck" with "say": "waiting for page" and you will be asked again.
-  To search a site or play a song or video, "open" its search page in one step instead of typing in it:
-  "youtube.com/results?search_query=khat+song", "google.com/search?q=..." (words joined with +). Then, to
-  play it, click the first matching video's title or thumbnail.
+  To play a song or video, use "play".
+{web}
 - "bbox_2d": where to act, on a 0-1000 scale of the screenshot; [] for open, key, done and stuck.
 - "say": one short sentence for the user, e.g. "Opening Settings." or, when done, what you did.
 - "label": 1-4 words naming what you act on.
 Check "Done so far" first: if those actions already finished the task, answer "done". Never repeat an
 action that is already listed unless the screen shows it is needed again.
-Only act on things you can see. Never type passwords or payment details: say "stuck" and ask the user."""
+Only act on things you can see. Never type passwords or payment details: say "stuck" and ask the user.""".replace("{web}", WEB_LINKS)
 TEACH_SYSTEM = """You are Pointy, teaching the user to do a task on their Windows PC. The user does every action
 themselves; you show them the single next one, on the screen as it is now. Reply with ONLY a JSON object:
 {"say": str, "action": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "label": str}

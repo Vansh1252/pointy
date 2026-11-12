@@ -284,6 +284,40 @@ def test_asked_to_do_it_but_the_model_only_pointed_asks_for_the_action():
         brain.ask, brain.ask_next, conversation.act_loop = real
     assert asked == ["can you open youtube and play khat"] and started == ["youtube.com/results?search_query=khat"]
 
+def test_play_opens_the_top_youtube_video_and_ends_the_task():
+    page = ('{"adSlotRenderer":{"videoId":"AAAAAAAAAAA"}},{"videoRenderer":{"videoId":"LUgpPmj6nR8","thumbnail":{},'
+            '"title":{"runs":[{"text":"Navjot Ahuja - Khat \\u0026 More (Official Audio)"}]}}},'
+            '{"videoRenderer":{"videoId":"zzzzzzzzzzz","title":{"runs":[{"text":"Other"}]}}}')
+    real_get = web._get
+    web._get = lambda url, timeout=8: page if "search_query=khat" in url else ""
+    try:
+        assert web.first_video("khat") == ("https://www.youtube.com/watch?v=LUgpPmj6nR8", "Navjot Ahuja - Khat & More (Official Audio)")
+        assert web.first_video("nothing here") is None
+    finally:
+        web._get = real_get
+    opened, asked = [], []
+    real = web.first_video, hands.webbrowser.open, brain.ask_next
+    web.first_video = lambda q: ("https://www.youtube.com/watch?v=LUgpPmj6nR8", "Khat") if q == "khat" else None
+    hands.webbrowser.open = opened.append
+    brain.ask_next = lambda task, done: asked.append(task)
+    try:
+        for what in ("khat", "zzz"):
+            first = replies.parse_reply(json.dumps({"say": "", "steps": [], "act": {"action": "play", "bbox_2d": [], "text": what, "label": ""}}))
+            drain(); bus.cancel.clear()
+            conversation.act_loop("play " + what, first, GEOM)
+            assert [d for k, d in drain() if k == "act_end"][0][0].startswith("Playing Khat." if what == "khat" else "I couldn't find")
+    finally:
+        web.first_video, hands.webbrowser.open, brain.ask_next = real
+    assert opened == ["https://www.youtube.com/watch?v=LUgpPmj6nR8", "https://www.youtube.com/results?search_query=zzz"]
+    assert asked == []  # playing finishes the task: no slow look at the screen afterwards
+    act = {"action": "open", "text": "youtube.com/results?search_query=khat+navjot%27s+song"}
+    replies.play_not_search(act, "play khat song")  # asked to play, but the model opened the results page
+    assert act == {"action": "play", "text": "khat navjot's song"}
+    act = {"action": "open", "text": "youtube.com/results?search_query=lofi"}
+    replies.play_not_search(act, "search youtube for lofi")  # asked to search: the results page is right
+    assert act["action"] == "open"
+    assert replies.wants_action("search amazon for running shoes", {"act": replies.parse_act(None)})
+
 def test_act_loop_waits_for_a_page_still_loading():
     did, nexts = [], iter([({"action": "stuck", "box": None, "text": "", "label": "", "say": "waiting for page"}, GEOM),
                            ({"action": "click", "box": (0, 0, 10, 10), "text": "", "label": "First video", "say": ""}, GEOM),
@@ -297,7 +331,7 @@ def test_act_loop_waits_for_a_page_still_loading():
         first = replies.parse_reply(json.dumps({"say": "Sure.", "steps": [], "act": {
             "action": "open", "bbox_2d": [], "text": "youtube.com/results?search_query=khat", "label": ""}}))
         drain(); bus.cancel.clear(); bus.history.clear()
-        conversation.act_loop("play khat", first, GEOM)
+        conversation.act_loop("search youtube for khat and open the first video", first, GEOM)
     finally:
         hands.perform, brain.ask_next, conversation.wait_for_go, time.sleep = real
     assert did == ["open", "click"]

@@ -2,6 +2,7 @@
 actions and sketches, and formatting answers as text."""
 import json
 import re
+import urllib.parse
 
 from . import prompts
 
@@ -220,7 +221,15 @@ MEMORY_WORDS = re.compile(r"\bremember|\bforget|\bkeep in mind|\bnote that|\bmy 
 NOT_ACTING = "I can do that for you. Just ask me to, in your own words."
 # "Open YouTube and play Khat", "click the first video": small models often answer "I'll do it" but only point.
 # These words mean do it, unless the user is asking how or where ("where do I click?").
-DO_WORDS = re.compile(r"\b(open|go to|play|click|tap|press|type|scroll|close|launch)\b", re.I)
+DO_WORDS = re.compile(r"\b(open|go to|play|click|tap|press|type|scroll|close|launch|search|google)\b", re.I)
+YOUTUBE_SEARCH = re.compile(r"youtube\.com/results\?search_query=([^&#]+)", re.I)
+
+
+def play_not_search(act, question):
+    """Asked to play something, the model opened YouTube's results instead: play the top one (it starts playing)."""
+    m = act["action"] == "open" and re.search(r"\bplay\b", question, re.I) and YOUTUBE_SEARCH.search(act["text"])
+    if m:
+        act.update(action="play", text=urllib.parse.unquote_plus(m.group(1)))
 HOW_WORDS = re.compile(r"\b(how|where|which|what|show me)\b", re.I)
 
 
@@ -299,11 +308,11 @@ def parse_act(a, allowed=prompts.ACTIONS):
 
 
 def describe(act):
-    what = {"open": "Open", "click": "Click", "double_click": "Double-click", "right_click": "Right-click", "type": "Type",
+    what = {"open": "Open", "play": "Play", "click": "Click", "double_click": "Double-click", "right_click": "Right-click", "type": "Type",
             "key": "Press", "scroll_down": "Scroll down", "scroll_up": "Scroll up"}.get(act["action"], act["action"])
     if act["action"] == "type":
         return f"{what} \"{act['text']}\"" + (f" into {act['label']}" if act["label"] else "")
-    if act["action"] in ("key", "open"):
+    if act["action"] in ("key", "open", "play"):
         return f"{what} {act['text']}"
     return f"{what} {act['label']}".strip()
 

@@ -59,6 +59,17 @@ def perform(act, rect):
         m.scroll(0, -5 if a == "scroll_down" else 5)
     elif a == "open":
         open_target(act["text"])
+    elif a == "play":
+        return play(act["text"])
+
+
+def play(what):
+    """Play a song or video: open its top YouTube result, which starts playing, instead of a results page.
+    Returns the video's title, or None when only the results page could be opened."""
+    from . import web
+    found = web.first_video(what)
+    webbrowser.open(found[0] if found else "https://www.youtube.com/results?" + urllib.parse.urlencode({"search_query": what}))
+    return found and found[1]
 
 
 SITE = re.compile(r"^(https?://)?[\w-]+(\.[\w-]+)+(/\S*)?$", re.I)  # "youtube.com", "https://x.org/a"
