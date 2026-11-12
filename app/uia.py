@@ -1,5 +1,7 @@
 """Exact pointing: Windows UI Automation knows where every button, field and menu item really is. The model's
 box is a rough guess from a shrunk screenshot, so we look at what's actually under it and snap to that control."""
+import concurrent.futures
+import functools
 import logging
 import re
 import threading
@@ -12,6 +14,18 @@ log = logging.getLogger("pointy")
 CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50029, 50031, 50036}
 TEXTLIKE = {50006, 50020, 50026}  # images, text and group labels: fine when their name matches
 _local = threading.local()
+# Every UI Automation call runs on this one long-lived thread. Questions run on short-lived threads; COM objects
+# made there were freed later from another thread, which crashed the whole engine (exit 0xC0000005).
+_pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="uia")
+
+
+def _on_uia_thread(fn):
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        if threading.current_thread().name.startswith("uia"):
+            return fn(*a, **kw)
+        return _pool.submit(fn, *a, **kw).result()
+    return run
 
 
 def _automation():
@@ -29,6 +43,7 @@ def _automation():
     return _local.uia, _local.mod, _local.walker
 
 
+@_on_uia_thread
 def controls_at(x, y, depth=3):
     """The control under a screen point and a few of its parents: [(rect, name, control type)], innermost first."""
     uia, mod, walker = _automation()
@@ -115,6 +130,7 @@ KINDS = {50000: "button", 50002: "checkbox", 50003: "dropdown", 50004: "field", 
 MAX_LISTED = 80  # enough for a page of results; each one costs the model ~10 tokens to read
 
 
+@_on_uia_thread
 def on_screen(geom, limit=MAX_LISTED):
     """The buttons, links and fields in the front window that are on the captured monitor, in reading order:
     [(rect, kind, name)]. One cached query, so even a busy web page takes well under a second."""
@@ -134,10 +150,13 @@ def on_screen(geom, limit=MAX_LISTED):
         return []
     out, seen = [], set()
     for i in range(found.Length if found else 0):
-        el = found.GetElement(i)
-        kind, name = KINDS.get(el.CachedControlType), " ".join((el.CachedName or "").split())
-        r = el.CachedBoundingRectangle
-        rect = (r.left, r.top, r.right, r.bottom)
+        try:
+            el = found.GetElement(i)
+            kind, name = KINDS.get(el.CachedControlType), " ".join((el.CachedName or "").split())
+            r = el.CachedBoundingRectangle
+            rect = (r.left, r.top, r.right, r.bottom)
+        except Exception:  # gone while we looked (the page was still changing after a click): skip it
+            continue
         if (not kind or not name or rect[2] - rect[0] < 4 or rect[3] - rect[1] < 4 or (name, rect) in seen
                 or rect[2] <= left or rect[0] >= left + w or rect[3] <= top or rect[1] >= top + h):
             continue
@@ -157,6 +176,7 @@ def listing(controls, geom):
     return "\n".join(lines)
 
 
+@_on_uia_thread
 def focused_is_password():
     """Whether the keyboard focus is in a password box (UI Automation knows, whatever the app looks like)."""
     try:
