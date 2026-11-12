@@ -265,7 +265,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - **Only the fields it uses:** the answer format has about 15 fields, but only `say` and `steps` are required. Before, the model wrote every empty field (`"draw": [], "translate": [], ...`) on every answer: about 100-140 tokens, a few seconds on a local GPU, before the answer could end.
 - **Hanging up on cancel:** when a question is cancelled, Pointy closes the streaming connection, so the model server stops writing the old answer and the next question doesn't wait behind it.
 - **Where the time goes:** with Ollama, the log says how many prompt tokens the model read and how long that took, and how many tokens it wrote per second. Slow reading means the screenshot or prompt is the cost; slow writing means the GPU (or a long answer) is.
-- **Context size:** for Ollama, every request asks for a 16,384-token context and a 30-minute keep-alive. Pointy always asks for the same size, so the server only reloads the model once. For servers with a smaller context, `brain.ask` trims page or search text and retries once.
+- **Context size:** for Ollama, every request asks for an 8,192-token context (smaller is faster on an 8 GB card: about 20 words/s instead of 15) and a 30-minute keep-alive. Pointy always asks for the same size, so the server only reloads the model once. For servers with a smaller context, `brain.ask` trims page or search text and retries once.
 - **Drawing on the GPU:** the overlay moves the buddy and bubble with CSS transforms, so Chromium's compositor does the work and Python draws nothing.
 
 ## Safety rules

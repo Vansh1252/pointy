@@ -146,11 +146,7 @@ Pointy's instructions are about 1,400 tokens, plus a screenshot, per question. A
 - **Where the time goes:** with Ollama, the log says how fast the model read the prompt and wrote the answer.
 
 ## Model context size
-Page reading and web search add a lot of text to a question. Ollama's default context window (4,096 tokens) is too small for that, so Pointy trims the extra text to fit and says so in the chat. For full answers, start Ollama on the model server with a bigger window:
-```
-OLLAMA_CONTEXT_LENGTH=16384 ollama serve
-```
-(On Windows: `setx OLLAMA_CONTEXT_LENGTH 16384`, then restart Ollama. An 8B model at 16K needs about 2 GB more memory.)
+For Ollama, Pointy asks for an 8,192-token context with every request: enough for the instructions, a screenshot, the list of controls on screen and the answer. A smaller context is faster on a home graphics card (an 8B vision model on an 8 GB card writes about 20 words a second at 8K, and 15 at 16K). Long page text or web results are trimmed to fit, and Pointy says so in the chat. Other servers use their own context size; if theirs is smaller, Pointy trims the same way.
 
 ## Speech model
 A small, fast model (`tiny.en`) shows your words live while you speak; the model below does the accurate final transcription. Pointy also listens for its own words (draw, circle, diagram, chart…), so they're less likely to be misheard.

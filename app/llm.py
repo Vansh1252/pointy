@@ -36,7 +36,8 @@ def request(path, body=None, s=None):
         raise
     except urllib.error.URLError as e:
         raise RuntimeError(f"Can't reach {s['url']}. Is the server running? ({e.reason})") from None
-OLLAMA_CTX = 16384       # tokens: room for the instructions, a screenshot, page text or search results, and the answer
+OLLAMA_CTX = 8192        # tokens: instructions + screenshot + control list (~6k) and the answer. Smaller is faster: on an
+# 8 GB card an 8B vision model writes ~20 words/s at 8K and ~15 at 16K. Long page or search text is trimmed to fit.
 OLLAMA_KEEP_ALIVE = "30m"  # keep the model loaded between questions (Ollama's default unloads it after 5 minutes)
 _is_ollama = {}  # url -> True, or the time it last wasn't (so a server that was still starting gets another look)
 
