@@ -273,6 +273,7 @@ def test_asked_to_do_it_but_the_model_only_pointed_asks_for_the_action():
         {"say": "", "mark": "box", "label": "YouTube icon", "box": (0, 0, 10, 10)}], "act": replies.parse_act(None)}
     assert replies.wants_action("can you open youtube and play khat", pointed())
     assert replies.wants_action("click on the first music so I can listen", pointed())
+    assert replies.wants_action("send on it to viral", pointed())
     for q in ("where do I click to play it?", "what's on my screen?", "how do I open settings"):
         assert not replies.wants_action(q, pointed())
     asked, started = [], []

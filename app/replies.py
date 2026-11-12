@@ -221,7 +221,7 @@ MEMORY_WORDS = re.compile(r"\bremember|\bforget|\bkeep in mind|\bnote that|\bmy 
 NOT_ACTING = "I can do that for you. Just ask me to, in your own words."
 # "Open YouTube and play Khat", "click the first video": small models often answer "I'll do it" but only point.
 # These words mean do it, unless the user is asking how or where ("where do I click?").
-DO_WORDS = re.compile(r"\b(open|go to|play|click|tap|press|type|scroll|close|launch|search|google)\b", re.I)
+DO_WORDS = re.compile(r"\b(open|go to|play|click|tap|press|type|scroll|close|launch|search|google|send|submit|reply)\b", re.I)
 YOUTUBE_SEARCH = re.compile(r"youtube\.com/results\?search_query=([^&#]+)", re.I)
 
 
