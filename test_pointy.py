@@ -398,6 +398,20 @@ def test_message_finds_the_person_types_it_and_sends_only_on_enter():
         (uia.on_screen, chat._click, chat.bring_up, hands.type_text, hands.perform, chat.memory.remember,
          chat.memory.load_memories, chat.time.sleep) = real
         chat.STEP_WAIT = 8.0
+    assert chat.parse("bro send on it to Viral on WhatsApp") == ("Viral", "on it")
+    assert chat.parse("hey pointy, ping Ravi on slack: meeting at 5 please") == ("Ravi", "meeting at 5")
+    assert chat.parse("message Viral Deshle I am late") == ("Viral Deshle", "I am late")
+    assert chat.parse("message viral hi there") == ("viral", "hi there")  # "hi" isn't his surname
+    assert chat.parse("send a message to Viral") is None and chat.parse("open youtube") is None
+    # what qwen3-vl 8B really gave: the person as "message to Viral" and a made-up text; "open ClickUp" for a message
+    assert chat.fix({"action": "message", "label": "message to Viral", "text": "Hi there! How can I assist you today?"},
+                    "send on it to Viral on WhatsApp") == {"action": "message", "label": "Viral", "text": "on it"}
+    fixed = chat.fix({"action": "open", "label": "ClickUp website", "text": "clickup.com"},
+                     "message Jainil on ClickUp asking if his PC is okay")
+    assert fixed["action"] == "message" and fixed["label"] == "Jainil"
+    kept = chat.fix({"action": "message", "label": "Jainil", "text": "Is your PC okay?"}, "message Jainil asking if his PC is okay")
+    assert kept["text"] == "Is your PC okay?"  # the model's wording of what they asked for stays
+    assert chat.fix({"action": "open", "label": "", "text": "clickup.com"}, "open clickup")["action"] == "open"
     act = replies.parse_act({"action": "message", "label": "Viral", "text": "hi"})
     assert act["action"] == "message" and replies.describe(act) == 'Message Viral: "hi"'
     assert replies.wants_action("message viral hi", {"act": replies.parse_act(None), "steps": []})

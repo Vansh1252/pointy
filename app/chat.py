@@ -42,6 +42,55 @@ def app_for(question, person, front_title=""):
     return m.group(1).lower() if m else None
 
 
+APP_WORDS = "|".join(APPS)
+FILLER = re.compile(r"^(hey pointy,?|pointy,?|bro,?|please|can you|could you|will you|just|now|\s)+", re.I)
+ON_APP = re.compile(rf"\s+(?:on|in|via|over|through)\s+(?:{APP_WORDS})\b", re.I)
+TAIL = re.compile(r"\s+(?:please|bro|in it|now)\s*[.!?]*$", re.I)
+SEND = re.compile(r"^(?:send|write)\s+(?:a\s+message\s+)?(?:saying\s+)?(?P<text>.+?)\s+to\s+(?P<who>\w+(?:\s+(?-i:[A-Z])\w+)?)$", re.I)
+TO_WHO = re.compile(rf"^(?:message|text|tell|ping|dm|reply to|send|write to|{APP_WORDS})\s+(?P<who>\w+(?:\s+(?-i:[A-Z])\w+)?)"
+                    r"(?:\s+(?:that|saying|to say|and say))?[\s,:]+(?P<text>.+)$", re.I)
+NOT_A_NAME = {"a", "the", "message", "him", "her", "them", "to", "my", "this", "that", "it", "hi", "hello"}
+
+
+def parse(question):
+    """("Viral", "on it") from "bro send on it to Viral on WhatsApp" or "message Viral hi"; None when the
+    sentence isn't one of those simple shapes (then the model's reading is used)."""
+    q = ON_APP.sub("", FILLER.sub("", question.strip()))
+    for _ in range(2):  # "... on WhatsApp please"
+        q = TAIL.sub("", q).strip(" .!?")
+    for pat in (SEND, TO_WHO):
+        m = pat.match(q)
+        if (m and m.group("who").lower() not in NOT_A_NAME and m.group("text").strip()
+                and m.group("text").lower().strip(" .") not in ("a message", "message", "a text", "a msg", "a dm")):
+            return m.group("who"), m.group("text").strip(" .\"'")
+    return None
+
+
+def _words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
+
+
+def fix(act, question):
+    """Small models get the message action half right: "message to Viral" as the person, a made-up text ("Hi there!
+    How can I assist you?") instead of the user's own words, or "open ClickUp" instead of the message. Mends it
+    from the question, in place."""
+    got = parse(question)
+    if act["action"] == "open" and got and NAMED.search(f"{act['text']} {act['label']}") and NAMED.search(question):
+        act.update(action="message", label="", text="")  # asked to message someone: the recipe opens the app itself
+    if act["action"] != "message":
+        return act
+    label = re.sub(r"\b(message|send|to|chat|with|dm|on|" + APP_WORDS + r")\b", " ", act["label"], flags=re.I)
+    act["label"] = " ".join(label.split())
+    if got:
+        who, text = got
+        if not act["label"] or not names(act["label"], who) and not names(who, act["label"]):
+            act["label"] = who
+        q = _words(question)
+        if not act["text"] or len(_words(act["text"]) & q) < len(_words(act["text"])) / 2:  # not what they said
+            act["text"] = text
+    return act
+
+
 def names(person, label):
     """Whether a control's name is this person: every word of their name, as whole words."""
     words = [w for w in re.findall(r"\w+", person.lower()) if len(w) > 1]

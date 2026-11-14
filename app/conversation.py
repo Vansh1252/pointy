@@ -145,6 +145,7 @@ def act_loop(task, reply, geom, plan=None):
             act, geom = result
             log.info("next action, after waiting: %s %r", act["action"], act["label"] or act["text"])
             continue
+        chat.fix(act, task)  # the person and words from the user's own sentence, not a small model's guess
         if act["action"] == "message":  # a fixed recipe, checked at every step, sent only on Enter
             ending, success = message(task, act)
             done.append(replies.describe(act))
