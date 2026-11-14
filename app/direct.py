@@ -5,7 +5,7 @@ doesn't). Anything not exactly one of these shapes goes to the model as before."
 import re
 import urllib.parse
 
-from . import chat, hands, replies
+from . import chat, hands, replies, win32
 
 LEAD = re.compile(r"^(?:(?:hey |ok |okay )?pointy[,.!]?\s*|bro[,.!]?\s*|please\s+|(?:can|could|will|would) you\s+|"
                   r"just\s+|now\s+)+", re.I)
@@ -68,7 +68,7 @@ def act(question):
     if m and not TYPE_WHERE.search(m.group("text")):
         return _act("type", m.group("text").strip(), say="Typing it.")
     got = chat.parse(question)  # only with an app to send it in: named, or remembered for this person
-    if got and chat.app_for(question, got[0]):
+    if got and chat.app_for(question, got[0], win32.window_title(win32.user32.GetForegroundWindow())):
         return _act("message", got[1], got[0])
     if " " in q and q.lower() in HOME:  # "google maps", "google docs": the site itself, not a search for "maps"
         return _act("open", HOME[q.lower()], say=f"Opening {q}.")

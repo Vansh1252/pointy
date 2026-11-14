@@ -382,18 +382,27 @@ def test_message_finds_the_person_types_it_and_sends_only_on_enter():
         chat.memory.load_memories = lambda: [{"id": 1, "text": "Viral is on WhatsApp."}]
         chat.time.sleep = lambda s: None
         assert chat.app_for("message Viral hi", "Viral") == "whatsapp"  # remembered from last time
-        line, sent = chat.send("whatsapp", "Viral", "on it", confirm=lambda: True)
-        assert sent and line == 'Sent "on it" to Viral on WhatsApp.'
-        assert typed == ["Viral", "on it"] and keys == ["enter"] and said == ["Viral is on WhatsApp."]
+        line, sent = chat.send("whatsapp", "Viral", "on it", confirm=lambda who: True)
+        assert sent and line == 'Sent "on it" to Viral Deshle on WhatsApp.'  # his name as WhatsApp shows it
+        assert typed == ["Viral", "on it"] and keys == ["enter"] and said == ["Viral Deshle is on WhatsApp."]
         assert [c[1] for c in clicks] == [0, 60, 900]  # search box, Viral, the message box
         clicks.clear(); typed.clear(); keys.clear()
-        line, sent = chat.send("whatsapp", "Viral", "on it", confirm=lambda: False)  # Esc: typed, never sent
+        line, sent = chat.send("whatsapp", "Viral", "on it", confirm=lambda who: False)  # Esc: typed, never sent
         assert not sent and keys == [] and "didn't send" in line
+        # heard wrong ("Harsh Rana" came through as "hersh Rana"), and his chat is already in the list: no search
+        clicks.clear(); typed.clear(); keys.clear(); asked_for = []
+        screens[0] = [((0, 0, 300, 40), "field", "Search or start a new chat"), ((0, 60, 300, 120), "item", "Harsh Rana, online")]
+        found, screens[1] = screens[1], screens[2]  # one click (on him), then his chat is open
+        line, sent = chat.send("whatsapp", "hersh Rana", "can you call me", confirm=lambda who: asked_for.append(who) or True)
+        assert sent and typed == ["can you call me"] and asked_for == ["Harsh Rana"] and "to Harsh Rana on" in line
+        assert chat.who_on_screen("her Shana", screens[0]) and not chat.who_on_screen("Ravi", screens[0])
+        assert chat.sounds_like("Harsh", "Harsh Rana") == 1.0 and chat.sounds_like("her serraana", "Harsh Rana") < 0.8
+        screens[0], screens[1] = [((0, 0, 300, 40), "field", "Search or start a new chat")], found
         clicks.clear()
         screens[1] = [((0, 60, 300, 120), "item", "Ravi Kumar")]  # nobody called Viral
         chat.STEP_WAIT = 0
         try:
-            chat.send("whatsapp", "Viral", "on it", confirm=lambda: True)
+            chat.send("whatsapp", "Viral", "on it", confirm=lambda who: True)
             raise AssertionError("sent to the wrong person")
         except RuntimeError as e:
             assert "couldn't find Viral" in str(e)
@@ -402,6 +411,14 @@ def test_message_finds_the_person_types_it_and_sends_only_on_enter():
          chat.memory.load_memories, chat.time.sleep) = real
         chat.STEP_WAIT = 8.0
     assert chat.parse("bro send on it to Viral on WhatsApp") == ("Viral", "on it")
+    # as really spoken, with other things said around it
+    assert chat.parse("It's not gone. Can you check it, I need to send message to hersh Rana, Can you call me.") == ("hersh Rana", "Can you call me")
+    assert chat.parse("Can you send message to her Shana that can you call me?") == ("her Shana", "can you call me?")
+    # the model typed it and then missed the tiny Send button, twice: in a chat app, sending is Enter
+    click = lambda label: {"action": "click", "label": label, "text": "", "box": (1, 1, 2, 2)}  # noqa: E731
+    assert chat.enter_to_send(click("Send button"), "(2) WhatsApp - Google Chrome")["action"] == "key"
+    assert chat.enter_to_send(click("Send button"), "Inbox - Gmail - Google Chrome")["action"] == "click"  # Enter is a new line there
+    assert chat.enter_to_send(click("Search"), "WhatsApp")["action"] == "click"
     assert chat.parse("hey pointy, ping Ravi on slack: meeting at 5 please") == ("Ravi", "meeting at 5")
     assert chat.parse("message Viral Deshle I am late") == ("Viral Deshle", "I am late")
     assert chat.parse("message viral hi there") == ("viral", "hi there")  # "hi" isn't his surname

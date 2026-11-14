@@ -147,6 +147,7 @@ def act_loop(task, reply, geom, plan=None):
             log.info("next action, after waiting: %s %r", act["action"], act["label"] or act["text"])
             continue
         chat.fix(act, task)  # the person and words from the user's own sentence, not a small model's guess
+        chat.enter_to_send(act, win32.window_title(win32.user32.GetForegroundWindow()))
         if act["action"] == "message":  # a fixed recipe, checked at every step, sent only on Enter
             ending, success = message(task, act)
             done.append(replies.describe(act))
@@ -251,9 +252,9 @@ def message(task, act):
     name = chat.APPS[app][0]
     mouth.speak(f"Opening {person}'s chat on {name}.")
 
-    def confirm():
-        bus.ui.put(("notice", f"Press Enter to send it to {person}, or Esc to leave it unsent."))
-        mouth.speak("Press Enter to send it.")
+    def confirm(shown):  # the name as the app shows it: a misheard name may have matched someone similar
+        bus.ui.put(("notice", f"Press Enter to send it to {shown}, or Esc to leave it unsent."))
+        mouth.speak(f"Press Enter to send it to {shown}.")
         return wait_for_go(win32.cursor_pos(), confirm=True)  # always: a message to a person can't be taken back
     try:
         return chat.send(app, person, text, confirm, bus.cancel)
