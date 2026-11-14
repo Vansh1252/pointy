@@ -192,6 +192,50 @@ def parse_sketch(k):
     return {"kind": k["kind"], "title": title, "nodes": [], "edges": [], "bars": bars}
 
 
+# Asked for a chart or a picture of a thing, a small model often "draws" it as plain circles on the screen with the
+# words written in them ("Ship", "Rent: 60%") instead of a sketch. Then the right sketch is built here.
+CHART_ASK = re.compile(r"\b(pie|bar|line)s?\s*(?:chart|graph|diagram)\b", re.I)
+NUM = r"(\d[\d,]*(?:\.\d+)?)\s*(?:%|percent|per cent)?"
+NUM_THEN_LABEL = re.compile(NUM + r"\s*(?:for|on|of|is|in|goes to)?\s+([a-z][a-z' ]{1,24}?)(?=\s*(?:,|;|\band\b|&|\.|$))", re.I)
+LABEL_THEN_NUM = re.compile(r"([a-z][a-z' ]{1,24}?)\s*(?::|=|-|\bis\b|\bat\b|\bgets\b)?\s*" + NUM + r"(?=\s*(?:,|;|\band\b|&|\.|$))", re.I)
+PICTURE_ASK = re.compile(r"\b(?:draw|sketch|doodle)\s+(?:me\s+)?((?:an?|the|some|my)\s+[\w' -]{2,40}?)"
+                         r"(?:\s+(?:for me|please|bro|in it|here|now|on (?:the|my) screen))*\s*[.!?]*$", re.I)
+NOT_A_PICTURE = re.compile(r"\b(circle|box|rectangle|square|line|arrow|underline|cross|tick|check|note|mark|chart|graph|"
+                           r"diagram|flow|flowchart|timeline|mind ?map|table|around|over|under|next to|this|that|it)\b", re.I)
+
+
+def _pairs(text):
+    """(label, number) pairs said in words: "60 percent rent and 40 percent food" or "Rent: 60%, Food: 40%"."""
+    found = [(m.group(2), m.group(1)) for m in NUM_THEN_LABEL.finditer(text)]
+    if len(found) < 2:
+        found = [(m.group(1), m.group(2)) for m in LABEL_THEN_NUM.finditer(text)]
+    return [{"label": re.sub(r"^(?:and|for|on|of|the|with|showing)\s+", "", label.strip(), flags=re.I).strip().capitalize(),
+             "value": float(n.replace(",", ""))} for label, n in found]
+
+
+def sketch_asked(reply, question):
+    """Asked for a chart or a picture and the reply has no sketch: make the sketch they asked for (in place)."""
+    if reply.get("sketch") or reply.get("make") or (reply.get("act") or {}).get("action") in prompts.ACTIONS:
+        return reply
+    made = None
+    chart = CHART_ASK.search(question)
+    if chart:
+        kind = {"pie": "pie", "bar": "bars", "line": "line"}[chart.group(1).lower()]
+        said = " . ".join([question[chart.end():], *(f"{d.get('text', '')}" for d in reply.get("draw") or []),
+                           *(st.get("label", "") for st in reply.get("steps") or [])])
+        for text in (question[chart.end():], said):  # the user's own numbers first, then what the model wrote
+            made = parse_sketch({"kind": kind, "title": "", "bars": _pairs(text)})
+            if made:
+                break
+    else:
+        what = PICTURE_ASK.search(question)
+        if what and not NOT_A_PICTURE.search(what.group(1)):
+            made = parse_sketch({"kind": "picture", "title": what.group(1).strip()})
+    if made:
+        reply.update(sketch=made, draw=[], steps=[])  # the circles with words in them aren't the drawing
+    return reply
+
+
 # Small models fill in fields nobody asked for ("open YouTube" came back with a background task and a watch).
 # These only count when the user's own words ask for them. ponytail: word lists, widen them if real asks are missed.
 WATCH_WORDS = re.compile(r"\b(tell|let|notify|alert|ping|warn|remind|wake) me\b|\bwatch|\bkeep an eye|\bstop\b"

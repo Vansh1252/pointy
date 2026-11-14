@@ -168,6 +168,6 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard (and how loud), ho
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 116 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 117 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
 
 The demo video is made with code, in [Remotion](https://www.remotion.dev): it recreates Pointy's look rather than recording the screen.

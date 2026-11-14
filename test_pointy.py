@@ -419,6 +419,26 @@ def test_message_finds_the_person_types_it_and_sends_only_on_enter():
     assert act["action"] == "message" and replies.describe(act) == 'Message Viral: "hi"'
     assert replies.wants_action("message viral hi", {"act": replies.parse_act(None), "steps": []})
 
+def test_asked_for_a_chart_or_picture_but_got_circles_with_words_draws_the_real_thing():
+    # what qwen3-vl 8B really gave for these: no sketch, just circles on screen with "Ship" or "Rent: 60%" written in
+    circles = lambda *texts: {"say": "I'll draw it.", "sketch": None, "act": replies.parse_act(None),  # noqa: E731
+                              "steps": [{"label": "Pie Chart"}], "draw": [{"shape": "circle", "text": t} for t in texts]}
+    kind = lambda r: r["sketch"] and (r["sketch"]["kind"], [(b["label"], b["value"]) for b in r["sketch"]["bars"]])  # noqa: E731
+    r = replies.sketch_asked(circles("Pie Chart", "Rent: 60%", "Food: 40%"), "draw a pie chart of 60 percent rent and 40 percent food")
+    assert kind(r) == ("pie", [("Rent", 60.0), ("Food", 40.0)]) and r["draw"] == [] and r["steps"] == []
+    r = replies.sketch_asked(circles(), "make a bar chart: apples 30, oranges 45 and bananas 12")
+    assert kind(r) == ("bars", [("Apples", 30.0), ("Oranges", 45.0), ("Bananas", 12.0)])
+    r = replies.sketch_asked(circles("Rent: 60%", "Food: 40%"), "pie chart of my budget")  # numbers only the model had
+    assert kind(r) == ("pie", [("Rent", 60.0), ("Food", 40.0)])
+    r = replies.sketch_asked(circles("Ship"), "bro draw a ship on my screen")
+    assert r["sketch"] == {"kind": "picture", "title": "a ship", "nodes": [], "edges": [], "bars": []} and r["draw"] == []
+    for q in ("draw a circle here", "draw a box around the save button", "draw an arrow to the menu",
+              "draw a diagram of how tcp works", "what is a pie chart", "draw a pie chart of this table"):
+        r = replies.sketch_asked(circles("x"), q)  # marking up the screen, or nothing to build a chart from
+        assert r["sketch"] is None and r["draw"], q
+    had = {**circles(), "sketch": {"kind": "flow"}}
+    assert replies.sketch_asked(had, "draw a ship")["sketch"] == {"kind": "flow"}  # a real sketch is never replaced
+
 def test_plain_commands_are_done_without_the_model():
     real_apps = hands.start_apps
     hands.start_apps = lambda: {"Calculator": "calc", "Notepad": "np", "Get Help": "help", "Spotify": "sp"}
@@ -438,8 +458,9 @@ def test_plain_commands_are_done_without_the_model():
         assert got("tell Ravi on slack I'm running late") == ("message", "I'm running late", "Ravi")
         assert got("scroll down") == ("scroll_down", "", "") and got("press enter") == ("key", "enter", "")
         assert got("hit control s please") == ("key", "control+s", "")
+        assert got("type hello world") == ("type", "hello world", "") and got("type Hello, Ravi!") == ("type", "Hello, Ravi!", "")
         for q in ("open it", "open the first link", "play it", "play the video", "I need help", "tell me a joke",
-                  "open settings and turn on dark mode", "press the save button", "search for cats", "type hello",
+                  "open settings and turn on dark mode", "press the save button", "search for cats", "type hello in the search box", "type it",
                   "what's on my screen?", "tell viral hi", "how do I open youtube?"):  # the model has to look or think
             assert DIRECT(q) is None, q
         did, asked = [], []

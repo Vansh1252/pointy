@@ -38,6 +38,8 @@ OPEN = re.compile(r"^(?:open(?: up)?|launch|start|go to|goto|take me to|bring up
                   r" (?:the |my |a )?(?P<what>[\w .+-]{2,40}?)(?: app| website| site| page)?$", re.I)
 SCROLL = re.compile(r"^scroll (?:(?:a bit|a little|more|further) )?(down|up)(?: (?:a bit|a little|more|further))?$", re.I)
 PRESS = re.compile(r"^(?:press|hit|tap)(?: the)? (?P<keys>[\w+ ]{1,30}?)(?: key| button)?$", re.I)
+TYPE = re.compile(r"^type(?: out)? (?P<text>.+)$", re.I | re.S)
+TYPE_WHERE = re.compile(r"^(it|this|that|them)$|\b(in|into|on|at)\s+(the|my|this|that|a)\b", re.I)  # needs a look
 PLAY = re.compile(r"^(?:(?:open|go to) youtube and )?play\b", re.I)
 ON_SCREEN = re.compile(r"\b(it|this|that|these|those|them|here|there|first|second|third|last|next|link|tab|file|"
                        r"folder|video|result|one)\b", re.I)  # about what's on screen now: the model has to look
@@ -62,6 +64,9 @@ def act(question):
         keys = re.sub(r"\s*(?:\+|\bplus\b|\s)\s*", "+", m.group("keys").strip().lower())
         if hands.parse_keys(keys):
             return _act("key", keys, say=f"Pressing {keys}.")
+    m = TYPE.match(question.strip())  # their exact words, typed where the cursor is
+    if m and not TYPE_WHERE.search(m.group("text")):
+        return _act("type", m.group("text").strip(), say="Typing it.")
     got = chat.parse(question)  # only with an app to send it in: named, or remembered for this person
     if got and chat.app_for(question, got[0]):
         return _act("message", got[1], got[0])

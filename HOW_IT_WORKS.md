@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 116 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 117 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -300,7 +300,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 116 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 117 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,
@@ -316,7 +316,7 @@ Run the tests after every change. `pyflakes app/` catches unused imports and nam
 
 ## The task suite
 
-`eval_tasks.py` measures how often Pointy decides the right thing. Each case is what a user says and what must come out (`CASES`). It runs `conversation.answer` itself, with everything that does something (`act_loop`, `make`, `present`, `watch`, reminders, web search, memory) swapped for a recorder, so the model and every guard after it are tested and nothing touches the PC. The screenshot is a plain colour, so results repeat. The first run on qwen3-vl 8B scored 19 of 34; the failures were plain commands the model fumbled, which is why `direct.py` exists. Add a case whenever a log shows Pointy deciding wrong, then fix it and watch the number.
+`eval_tasks.py` measures how often Pointy decides the right thing. Each case is what a user says and what must come out (`CASES`). It runs `conversation.answer` itself, with everything that does something (`act_loop`, `make`, `present`, `watch`, reminders, web search, memory) swapped for a recorder, so the model and every guard after it are tested and nothing touches the PC. The screenshot is a plain colour, so results repeat. The first run on qwen3-vl 8B scored 19 of 34; the failures were plain commands the model fumbled, which is why `direct.py` exists. With it, and real charts and pictures when the model only draws labelled circles (`replies.sketch_asked`), the same model scores 34 of 34. Add a case whenever a log shows Pointy deciding wrong, then fix it and watch the number.
 
 ## Known limits
 

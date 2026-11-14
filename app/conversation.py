@@ -381,6 +381,7 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
         bus.task_jobs.put(reply["task"])
         if bus.task_running.is_set():
             bus.ui.put(("notice_quiet", "Another background task is running; this one starts when it's done."))
+    replies.sketch_asked(reply, text)  # asked for a chart or a picture, got circles with words in them
     if may_act and replies.wants_page_change(text, reply, bus.last_page, time.monotonic()):
         log.info("changing the page just made (%r) as asked", bus.last_page.get("title"))
         reply.update(make=text, edit=True, steps=[], act=replies.parse_act(None))
