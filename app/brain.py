@@ -176,6 +176,24 @@ def ask_next(task, done, system=prompts.NEXT_SYSTEM):
     return act, geom
 
 
+def verify(task, done):
+    """After a task: does the screen show it finished? (finished, sentence to say)."""
+    b64, _ = screen.screenshot()
+    raw = llm.chat({
+        "model": settings()["model"],
+        "messages": [{"role": "system", "content": prompts.VERIFY_SYSTEM.format(
+            task=task, done="\n".join(f"{i}. {d}" for i, d in enumerate(done, 1)))}, {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                {"type": "text", "text": "Is the task finished?"}]}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "verify", "schema": prompts.VERIFY_SCHEMA}},
+        "temperature": 0.0,
+        "max_tokens": 80,
+        "stream": False,
+    }, settings())
+    r = replies.repair_json(raw) or {}
+    return r.get("finished") is not False, replies.clean(r.get("say"), 200)  # unclear answer: don't block
+
+
 def check_watch(until, b64):
     """Has the watched-for thing happened on this screenshot? (happened, sentence to say)."""
     raw = llm.chat({

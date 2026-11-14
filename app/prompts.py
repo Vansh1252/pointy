@@ -333,6 +333,17 @@ Look at the screenshot. Reply with ONLY a JSON object: {{"happened": bool, "say"
   Otherwise ""."""
 WATCH_SCHEMA = {"type": "object", "properties": {"happened": {"type": "boolean"}, "say": {"type": "string"}},
                 "required": ["happened", "say"], "additionalProperties": False}
+VERIFY_SYSTEM = """You are Pointy. You just did a task on the user's Windows PC for them; now check it worked.
+Task: {task}
+What you did:
+{done}
+Look at the screenshot. Reply with ONLY a JSON object: {{"finished": bool, "say": str}}
+- "finished": true if the screen shows the task is done (the setting is on, the page or chat is open, the
+  text is there, the file is saved), or if its result can't be seen on screen but nothing looks wrong.
+  false if it clearly isn't done yet, or something went wrong (an error, the wrong page, a dialog in the way).
+- "say": one short sentence for the user: what on screen shows it's done, or what is missing or wrong."""
+VERIFY_SCHEMA = {"type": "object", "properties": {"finished": {"type": "boolean"}, "say": {"type": "string"}},
+                 "required": ["finished", "say"], "additionalProperties": False}
 TIME_NOTE = "\n\n(It is {now} now.)"
 CLIPBOARD_NOTE = "\n\nText on the user's clipboard (what they copied):\n\"\"\"\n{text}\n\"\"\""
 QUICK_NOTE = "\n\nThe text the user selected:\n\"\"\"\n{text}\n\"\"\"\nWork on this text, not on the rest of the screen."

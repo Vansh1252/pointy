@@ -57,6 +57,15 @@ def save(task, steps):
     log.info("saved the skill %r (%d steps)", k, len(steps))
 
 
+def forget(task):
+    """Drop a saved skill that turned out not to work any more."""
+    with _lock:
+        skills = _load()
+        if skills.pop(key(task), None) is not None:
+            FILE.write_text(json.dumps(skills, indent=1), encoding="utf-8")
+            log.info("forgot the skill %r: it no longer works", key(task))
+
+
 def step_of(act):
     """A done action as a step that can be done again without the model, or None when it can't: a click or
     typing at a spot the model guessed (no named control) can't be found again reliably."""

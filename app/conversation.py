@@ -130,7 +130,7 @@ def act_loop(task, reply, geom, plan=None):
     bus.ui.put(("state", "acting"))
     if reply["say"] and not replies.same_line(early["text"], reply["say"]):
         mouth.speak(reply["say"])
-    ending, waits, success = None, 0, False
+    ending, waits, success, checks, acted = None, 0, False, 0, False  # acted: did more than open or play something
     for _ in range(MAX_ACTIONS):
         if bus.cancel.is_set():
             ending = "Stopped."
@@ -149,12 +149,30 @@ def act_loop(task, reply, geom, plan=None):
             ending, success = message(task, act)
             done.append(replies.describe(act))
             break
+        if act["action"] == "done" and acted and checks < CHECKS:  # check it on screen before saying it's done
+            checks += 1
+            ok, said = finished(task, done)
+            if bus.cancel.is_set():
+                ending = "Stopped."
+                break
+            if not ok and checks < CHECKS:  # not done yet: carry on, knowing what's missing
+                done.append(f"Checked the screen: not finished yet. {said}")
+                result = next_act()
+                if result is None:
+                    ending = "Stopped."
+                    break
+                act, geom = result
+                continue
+            if not ok:
+                ending = f"I don't think that worked. {said}".strip()
+                break
+            act["say"] = act["say"] or said
         if act["action"] in ("done", "stuck", "none"):
             ending = act["say"] or ("Done." if act["action"] == "done" else
                                     "I'm not sure how to go on from here. Can you take it from here?")
             success = act["action"] == "done"
             break
-        if done and replies.describe(act) == done[-1] and not act.get("from_skill"):  # same action again: the last one changed nothing
+        if done and done[-1].startswith(replies.describe(act)) and not act.get("from_skill"):  # same action again: the last one changed nothing
             ending = f"I already did \"{done[-1]}\" and nothing changed, so I stopped there."
             break
         rect = act.get("rect") or uia.locate(act["box"], geom, act["label"])  # picked from the list: exact
@@ -171,6 +189,7 @@ def act_loop(task, reply, geom, plan=None):
             break
         bus.ui.put(("act_clear", None))
         time.sleep(0.15)
+        before = look() if act["action"] in prompts.POINTER_ACTIONS else None
         try:
             played = hands.perform(act, rect)
         except RuntimeError as e:  # e.g. a password box, or nothing to open: end the task properly, saying why
@@ -181,14 +200,24 @@ def act_loop(task, reply, geom, plan=None):
         step = skills.step_of(act)
         learned = learned and step is not None
         steps.append(step)
+        acted = acted or act["action"] not in ("open", "play")
         if act["action"] == "play":  # the video opens playing: nothing left to do, and no slow look at the screen
             ending = f"Playing {played}." if played else f"I couldn't find \"{act['text']}\", so I opened YouTube's results for it."
             success = bool(played)
             break
-        if act.get("from_skill") and not plan:  # the saved skill's last step is done
-            ending, success = "Done, the same way as last time.", True
-            break
-        time.sleep(1.5)  # let the app react before looking again
+        if act.get("from_skill") and not plan:  # the saved skill's last step is done: did it still work?
+            time.sleep(1.5)
+            ok, said = finished(task, done) if acted else (True, "")
+            if ok:
+                ending, success = "Done, the same way as last time.", True
+                break
+            skills.forget(task)  # the app has changed: work it out again, and save the new way
+            done.append(f"Checked the screen: not finished yet. {said}")
+        else:
+            time.sleep(1.5)  # let the app react before looking again
+        if before is not None and not done[-1].startswith("Checked") and screen.same_screen(before, look() or ""):
+            # the click did nothing visible: the model sees that, instead of assuming it worked
+            done[-1] += " (the screen looked the same afterwards)"
         result = next_act()
         if result is None:
             ending = "Stopped."
@@ -199,7 +228,8 @@ def act_loop(task, reply, geom, plan=None):
         ending = f"I stopped after {MAX_ACTIONS} actions. Tell me if you want me to keep going."
     if success and learned and steps:
         skills.save(task, steps)  # next time: no model, unless the screen has changed
-    summary = ending + (f" ({len(done)} action{'s' if len(done) != 1 else ''})" if done else "")
+    n = sum(not d.startswith("Checked") for d in done)
+    summary = ending + (f" ({n} action{'s' if n != 1 else ''})" if n else "")
     bus.remember_turn({"role": "assistant", "content": "Actions: " + "; ".join(done) + ". " + ending})
     mouth.speak(ending)
     bus.ui.put(("act_end", (summary, done)))
@@ -224,6 +254,27 @@ def message(task, act):
         return chat.send(app, person, text, confirm, bus.cancel)
     except RuntimeError as e:
         return str(e), False
+
+
+CHECKS = 2  # looks at the screen to confirm a task is done: one more go after the first "not yet"
+
+
+def finished(task, done):
+    """Does the screen show the task is done? (yes, what the model sees). Can't check (a private app in front, the
+    model unreachable): yes, so it ends as before rather than failing a task that worked."""
+    try:
+        return run_cancellable(lambda: brain.verify(task, done)) or (True, "")
+    except Exception as e:
+        log.warning("couldn't check the task was done: %s", e)
+        return True, ""
+
+
+def look():
+    """A screenshot to compare with after an action, or None (a private app is in front)."""
+    try:
+        return screen.screenshot()[0]
+    except Exception:
+        return None
 
 
 def run_cancellable(fn, stop=None):

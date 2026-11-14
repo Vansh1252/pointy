@@ -19,6 +19,7 @@ from app import skills
 skills.FILE = Path(tempfile.mkdtemp()) / "skills.json"  # never touch the real skills
 skills.FIND_EVERY = 0
 screen.mouse_monitor = lambda: GEOM
+brain.verify = lambda task, done: (True, "")  # after a task, the screen shows it's done (unless a test says not)
 from app import history
 history.FILE = Path(tempfile.mkdtemp()) / "history.jsonl"  # never touch the real chat log
 config.cfg.update(fast=False, setup_done=True, speech=True)
@@ -267,6 +268,54 @@ def test_act_loop_does_actions_until_done():
     assert [k for k, _ in events if k == "act_preview"] == ["act_preview", "act_preview"]
     summary = [d for k, d in events if k == "act_end"][0][0]
     assert summary.startswith("Dark mode is on.") and "2 actions" in summary
+
+def test_act_loop_checks_the_screen_before_saying_done():
+    act = lambda action, **k: ({"action": action, "box": (0, 0, 10, 10) if action == "click" else None,  # noqa: E731
+                                "text": "", "label": k.get("label", ""), "say": k.get("say", "")}, GEOM)
+    first = replies.parse_reply(json.dumps({"say": "Sure.", "details": "", "steps": [],
+                                           "act": {"action": "click", "bbox_2d": [0, 0, 500, 500], "text": "", "label": "Dark mode"}}))
+    def run(nexts, checks):
+        seen, nexts, checks = [], iter(nexts), iter(checks)
+        real = hands.perform, brain.ask_next, brain.verify, conversation.wait_for_go
+        hands.perform = lambda a, rect: None
+        brain.ask_next = lambda task, done: (seen.append(list(done)), next(nexts))[1]
+        brain.verify = lambda task, done: next(checks)
+        conversation.wait_for_go = lambda at, confirm=True: True
+        try:
+            drain(); bus.cancel.clear(); bus.history.clear()
+            conversation.act_loop("turn on dark mode", first, GEOM)
+        finally:
+            hands.perform, brain.ask_next, brain.verify, conversation.wait_for_go = real
+        return seen, [d for k, d in drain() if k == "act_end"][0][0]
+    # the click changed nothing on screen: the model is told, so it doesn't take it as done
+    seen, _ = run([act("done", say="Dark mode is on.")], [(True, "")])
+    assert seen[0] == ["Click Dark mode (the screen looked the same afterwards)"]
+    # it said done, but the screen shows it isn't: it carries on, knowing what's missing, then checks again
+    seen, summary = run([act("done", say="Dark mode is on."), act("click", label="Save"), act("done", say="Saved.")],
+                        [(False, "The switch is still off."), (True, "The switch is on.")])
+    assert seen[1][-1] == "Checked the screen: not finished yet. The switch is still off."
+    assert summary.startswith("Saved.") and "2 actions" in summary  # the check isn't counted as an action
+    # still not done after the second look: it says so, instead of "Done"
+    _, summary = run([act("done"), act("done")], [(False, "Nothing changed."), (False, "The switch is still off.")])
+    assert summary.startswith("I don't think that worked. The switch is still off.")
+
+def test_a_saved_skill_that_no_longer_works_is_forgotten_and_redone():
+    skills.save("turn on dark mode", [{"action": "key", "text": "ctrl+d"}])
+    real = hands.perform, brain.ask_next, brain.verify, conversation.wait_for_go
+    nexts = iter([({"action": "done", "box": None, "text": "", "label": "", "say": "Done."}, GEOM)] * 2)
+    asked = []
+    hands.perform = lambda a, rect: None
+    brain.ask_next = lambda task, done: (asked.append(list(done)), next(nexts))[1]
+    brain.verify = lambda task, done: (False, "The switch is still off.")
+    conversation.wait_for_go = lambda at, confirm=True: True
+    try:
+        drain(); bus.cancel.clear()
+        conversation.answer("turn on dark mode")
+    finally:
+        hands.perform, brain.ask_next, brain.verify, conversation.wait_for_go = real
+        skills.FILE.unlink(missing_ok=True)
+    assert asked and asked[0][-1].startswith("Checked the screen: not finished yet")  # the model took over
+    assert skills.find("turn on dark mode") is None  # and the broken skill is gone
 
 def test_asked_to_do_it_but_the_model_only_pointed_asks_for_the_action():
     pointed = lambda: {"say": "I'll open YouTube and play Khat.", "steps": [  # noqa: E731
