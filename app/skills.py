@@ -14,10 +14,10 @@ from . import uia
 log = logging.getLogger("pointy")
 FILE = config.HOME / "skills.json"
 MAX_SKILLS = 200
-FIND_TRIES, FIND_EVERY = 4, 1.0  # a control may take a moment to appear (a page loading): look again this often
+FIND_TRIES, FIND_EVERY = 6, 1.0  # a control may take a moment to appear (a page loading): look again this often
 # Words that don't change the task: "bro can you open my gmail in it please" is the same as "open my gmail".
 FILLER = {"bro", "please", "pls", "can", "could", "would", "you", "hey", "pointy", "just", "now", "in", "it", "for",
-          "me", "the", "a", "an", "and", "then", "ok", "okay"}
+          "me", "the", "a", "an", "and", "then", "ok", "okay", "do", "run", "my"}
 CONTEXT = {"it", "this", "that", "these", "those", "here", "there", "them", "first", "second", "third", "last",
            "next", "previous", "above", "below"}
 _lock = threading.Lock()
@@ -42,14 +42,20 @@ def find(task):
     return list(skill["steps"]) if skill and skill.get("steps") else None
 
 
-def save(task, steps):
+def taught(task):
+    """Whether this task is one the user showed Pointy (learn.py), rather than one worked out with the model."""
+    with _lock:
+        return bool((_load().get(key(task)) or {}).get("taught"))
+
+
+def save(task, steps, taught=False):
     k = key(task)
     said = re.sub(r"\bin it\b", " ", task.lower())  # "open youtube in it" is a way of speaking, not a reference
-    if not k or not steps or CONTEXT & set(re.findall(r"[a-z]+", said)):
+    if not k or not steps or (not taught and CONTEXT & set(re.findall(r"[a-z]+", said))):
         return  # "click it", "play the first one": about what's on screen now, so not a task to repeat blindly
     with _lock:
         skills = _load()
-        skills[k] = {"task": task, "steps": steps, "saved": time.strftime("%Y-%m-%d")}
+        skills[k] = {"task": task, "steps": steps, "saved": time.strftime("%Y-%m-%d"), **({"taught": True} if taught else {})}
         while len(skills) > MAX_SKILLS:  # oldest first out
             skills.pop(next(iter(skills)))
         FILE.parent.mkdir(parents=True, exist_ok=True)

@@ -16,6 +16,7 @@ from . import config
 from . import direct
 from . import ears
 from . import hands
+from . import learn
 from . import llm
 from . import memory
 from . import mouth
@@ -95,13 +96,13 @@ def needs_enter(act, first):
     if act["action"] == "play":  # only ever a YouTube video for the words given: nothing a page could steer
         return None
     if act["action"] == "open":
-        return None if first else True
+        return None if first or act.get("from_skill") else True  # a saved step is one the user did or approved
     if act["action"] in ("type", "key") and win32.process_name(win32.user32.GetForegroundWindow()) in pagetext.TERMINALS:
         return True
     return bool(cfg["confirm_actions"])
 
 
-def act_loop(task, reply, geom, plan=None):
+def act_loop(task, reply, geom, plan=None, taught=False):
     """Do a task one action at a time: show it, wait for approval, do it, look again. `plan`: a saved skill's steps,
     done without the model while each step's control is on screen; the model takes over when one isn't."""
     done, steps, learned = [], [], True  # steps: what was done, as a skill; learned: every step can be done again
@@ -213,7 +214,7 @@ def act_loop(task, reply, geom, plan=None):
             break
         if act.get("from_skill") and not plan:  # the saved skill's last step is done: did it still work?
             time.sleep(1.5)
-            ok, said = finished(task, done) if acted else (True, "")
+            ok, said = finished(task, done) if acted and not taught else (True, "")  # their own routine: no second-guessing
             if ok:
                 ending, success = "Done, the same way as last time.", True
                 break
@@ -232,7 +233,7 @@ def act_loop(task, reply, geom, plan=None):
         log.info("next action: %s %r", act["action"], act["label"] or act["text"])
     else:
         ending = f"I stopped after {MAX_ACTIONS} actions. Tell me if you want me to keep going."
-    if success and learned and steps:
+    if success and learned and steps and not taught:  # what they showed Pointy is never replaced by a guess
         skills.save(task, steps)  # next time: no model, unless the screen has changed
     n = sum(not d.startswith("Checked") for d in done)
     summary = ending + (f" ({n} action{'s' if n != 1 else ''})" if n else "")
@@ -317,7 +318,12 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
     question["id"] += 1
     qid, stop = question["id"], threading.Event()
     plain = may_act and not region and not extra  # the user's own words, about nothing in particular on screen
-    now = direct.act(text) if plain else None
+    showing = learn.wants(text) if plain else None
+    if showing is not None:  # "watch me open my mail": the user does it, Pointy learns it
+        learn.record(showing)
+        return
+    taught = plain and skills.taught(text)  # something they showed Pointy wins over a plain command of the same words
+    now = direct.act(text) if plain and not taught else None
     if now:  # a plain command: no need to ask the model
         log.info("doing %r directly, without the model: %s", text, replies.describe(now))
         bus.remember_turn({"role": "user", "content": text})
@@ -327,7 +333,8 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
     if plan:  # done this before: do it again the same way, without asking the model
         log.info("doing %r from a saved skill (%d steps), without the model", text, len(plan))
         bus.remember_turn({"role": "user", "content": text})
-        act_loop(text, {"say": "On it, the same way as last time.", "act": None}, None, plan=plan)
+        act_loop(text, {"say": "On it, the way you showed me." if taught else "On it, the same way as last time.",
+                        "act": None}, None, plan=plan, taught=taught)
         return
     on_say = lambda line: say_early(line, qid)  # noqa: E731
     result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra, on_say=on_say, stop=stop,

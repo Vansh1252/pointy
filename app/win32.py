@@ -201,6 +201,16 @@ def find_window(word):
     return found[0] if found else None
 
 
+_sig(user32.WindowFromPoint, wt.HWND, [wt.POINT])
+_sig(user32.GetAncestor, wt.HWND, [wt.HWND, wt.UINT])
+
+
+def window_at(x, y):
+    """The top-level window under a screen point (Pointy's click-through overlay doesn't count)."""
+    hwnd = user32.WindowFromPoint(wt.POINT(int(x), int(y)))
+    return user32.GetAncestor(hwnd, 2) if hwnd else None  # GA_ROOT
+
+
 def bring_to_front(hwnd):
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE

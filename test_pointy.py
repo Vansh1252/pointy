@@ -456,6 +456,81 @@ def test_asked_for_a_chart_or_picture_but_got_circles_with_words_draws_the_real_
     had = {**circles(), "sketch": {"kind": "flow"}}
     assert replies.sketch_asked(had, "draw a ship")["sketch"] == {"kind": "flow"}  # a real sketch is never replaced
 
+def test_show_me_once_learns_a_task_by_watching_and_does_it_again_without_the_model():
+    from app import learn
+    assert learn.wants("watch me open my mail") == "open my mail"
+    assert learn.wants("Hey Pointy, let me show you how to file an expense.") == "file an expense"
+    assert learn.wants("watch me") == ""  # no name yet: Pointy asks for one
+    for q in ("remember that I work at Webvoltz", "show me how to save", "watch this video", "learn python"):
+        assert learn.wants(q) is None, q
+    K, C = keyboard.Key, keyboard.KeyCode
+    assert learn.key_text(K.enter, set()) == "enter" and learn.key_text(C(vk=83, char="\x13"), {"ctrl"}) == "ctrl+s"
+    assert learn.key_text(C(vk=65, char="a"), set()) is None  # a plain letter is typing, not a key press
+    # windows: 1 = Chrome (in front at the start), 2 = the taskbar, 3 = Notepad
+    procs = {1: "chrome.exe", 2: "explorer.exe", 3: "notepad.exe"}
+    under, secret = {"hwnd": 1}, {"on": False}
+    real = (win32.window_at, win32.process_name, win32.window_pid, win32.window_title, hands.find_app)
+    win32.window_at = lambda x, y: under["hwnd"]
+    win32.process_name = lambda hwnd: procs.get(hwnd, "")
+    win32.window_pid = lambda hwnd: 1000 + (hwnd or 0)
+    win32.window_title = lambda hwnd: "Untitled - Notepad" if hwnd == 3 else "Inbox - Google Chrome"
+    hands.find_app = lambda name, apps=None: "id" if name.lower() in ("notepad", "chrome") else None
+    try:
+        w = learn.Watcher(1)
+        ctl = lambda ctype, name: [((0, 0, 9, 9), name, ctype), ((0, 0, 99, 99), "Inbox page", 50033)]  # noqa: E731
+        typing = lambda text, front=1: [w.key(C(char=c), set(), front, is_password=lambda: secret["on"]) for c in text]  # noqa: E731
+        w.click(5, 5, "click", 1.0, ctl(50000, "Compose"))  # a button
+        w.click(5, 5, "click", 2.0, ctl(50004, "To recipients"))  # a field, then typing into it
+        typing("ravi@x.con")
+        w.key(K.backspace, set(), 1); typing("m")  # a typo fixed: only the result is kept
+        w.key(K.tab, set(), 1)
+        typing("Hello")  # no field clicked: typed wherever the focus is
+        w.key(C(vk=13, char="\r"), {"ctrl"}, 1)  # an unknown combo is skipped
+        w.key(K.enter, {"ctrl"}, 1)
+        w.click(5, 5, "click", 3.0, [((0, 0, 9, 9), "", 50000)])  # a button with no name: can't be found again
+        under["hwnd"] = 2
+        w.click(5, 5, "click", 4.0, ctl(50000, "Notepad - pinned"))  # the taskbar: only the app it brings up counts
+        typing("notep", front=2)  # typing in Start's search: ignored
+        w.moved_to(3)  # Notepad came to the front
+        under["hwnd"] = 3
+        w.click(5, 5, "click", 5.0, ctl(50004, "Text editor"))
+        w.click(5, 5, "click", 5.2, ctl(50004, "Text editor"))  # twice quickly: a double-click
+        secret["on"] = True
+        w.click(5, 5, "click", 6.0, ctl(50004, "Password"))
+        typing("hunter2", front=3)  # never recorded
+        w.flush()
+        assert w.steps == [
+            {"action": "click", "kind": "button", "name": "Compose", "text": ""},
+            {"action": "type", "text": "ravi@x.com", "kind": "field", "name": "To recipients"},
+            {"action": "key", "text": "tab"},
+            {"action": "type", "text": "Hello"},
+            {"action": "key", "text": "ctrl+enter"},
+            {"action": "open", "text": "notepad"},
+            {"action": "double_click", "kind": "field", "name": "Text editor", "text": ""},
+            {"action": "click", "kind": "field", "name": "Password", "text": ""}], w.steps
+        assert w.skipped == 1 and w.secret and "hunter2" not in json.dumps(w.steps)
+    finally:
+        win32.window_at, win32.process_name, win32.window_pid, win32.window_title, hands.find_app = real
+    # saved under what they called it, and found again however they ask; it wins over a plain command
+    skills.save("open my mail", [{"action": "open", "text": "notepad"}, {"action": "key", "text": "ctrl+n"}], taught=True)
+    did, asked = [], []
+    real = hands.perform, brain.ask, brain.verify, conversation.wait_for_go
+    hands.perform = lambda act, rect: did.append((act["action"], act["text"]))
+    brain.ask = lambda *a, **k: asked.append(a)
+    brain.verify = lambda task, done: (False, "It looks wrong.")  # their own routine: never second-guessed or forgotten
+    conversation.wait_for_go = lambda at, confirm=True: asked.append("enter") or True
+    direct.act = DIRECT
+    try:
+        drain(); bus.cancel.clear()
+        assert skills.taught("bro can you do open my mail please") and not skills.taught("open youtube")
+        conversation.answer("open my mail")
+    finally:
+        hands.perform, brain.ask, brain.verify, conversation.wait_for_go = real
+        direct.act = lambda question: None
+    assert did == [("open", "notepad"), ("key", "ctrl+n")] and brain.ask not in asked and not [a for a in asked if a != "enter"]
+    assert skills.find("open my mail") and skills.taught("open my mail")
+    skills.FILE.unlink(missing_ok=True)
+
 def test_plain_commands_are_done_without_the_model():
     real_apps = hands.start_apps
     hands.start_apps = lambda: {"Calculator": "calc", "Notepad": "np", "Get Help": "help", "Spotify": "sp"}
@@ -559,7 +634,7 @@ def test_next_action_picks_a_real_control_from_the_list():
         uia.on_screen, llm.chat = real
 
 def test_a_task_done_once_is_saved_and_done_again_without_the_model():
-    assert skills.key("bro can you open my Gmail in it please") == skills.key("open my gmail") == "open my gmail"
+    assert skills.key("bro can you open my Gmail in it please") == skills.key("open my gmail") == "open gmail"
     step = [{"action": "click", "kind": "button", "name": "Send", "text": ""}]
     for task in ("click it", "play the first song", "close this"):  # about what's on screen now: never saved
         skills.save(task, step)

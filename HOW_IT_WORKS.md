@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 117 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 118 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -35,6 +35,7 @@ Each module has one job. The groups below follow the path a question takes.
 | `win32.py` | Every direct Windows API call: DPI awareness, the clipboard, process names, the cursor and fullscreen detection. `OWN_PIDS` says which windows are Pointy's own (Electron's process id arrives in `POINTY_UI_PID`). |
 | `memory.py` | Lasting facts about the user, stored in `memory.json` and added to every request. |
 | `direct.py` | Plain commands done without the model: open a site or app, search a site, play, press keys, scroll, message a person. `direct.act(question)` gives the action, or None when the model has to look or think. |
+| `learn.py` | Show me once: watches the user do a task ("watch me open my mail") and saves it as a taught skill. `Watcher` turns clicks and keys into steps: a click becomes the named control under it (`uia.controls_at`), typing becomes one `type` step for the field clicked, a key combo becomes a `key` step, and the app in front changing becomes an `open` step (clicks on the taskbar and typing in Start are dropped: only the app they bring up counts). Password boxes are never recorded. |
 | `skills.py` | Tasks done before, saved as steps by control name and replayed without the model (`skills.json`). |
 | `history.py` | The chat log on disk (`history.jsonl`), shown in the panel after a restart. The model never sees it. |
 
@@ -187,6 +188,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - **Web jobs go straight to the result** (`prompts.WEB_LINKS`, in both prompts): one `open` of the address that has it (a search, Maps directions, an email draft, a translation, a calendar event), not a home page and clicking.
 - **Play** (`hands.play`, `web.first_video`): Pointy reads YouTube's results page itself, opens the top video (it starts playing) and ends the task without another look at the screen. If the model opened the results page for "play ...", `replies.play_not_search` turns it into a play.
 - **Skills: done once, done again without the model** (`skills.py`, `skills.json` in the settings folder). When a task ends well (the model says done, or a song plays), its steps are saved by control name ("click button Compose"), keyed by the request without filler words ("bro can you ... in it please"). Asking the same thing again replays them with no model call: each step finds its control by name in the live list (`skills.resolve`, a few tries while a page loads). If one isn't there, the model takes over from that point, and its way replaces the saved one. Not saved: steps at a guessed spot (no named control), and requests about what's on screen now ("click it", "play the first one").
+- **Taught skills** (`learn.py`, saved with `"taught": true`): `conversation.answer` checks for one before plain commands and the model, so what the user showed wins. They replay through the same loop as other skills, with three differences: the model isn't asked whether it worked (it's the user's own routine, and a wrong "no" would delete it), an `open` step doesn't wait for Enter, and a model's later way of doing the task never replaces it.
 - **Asked, but it only pointed** (`replies.wants_action`): the model is asked again with the action-only prompt (`brain.ask_next`).
 - **Limits:** at most 12 actions per task; it stops if the model repeats the action it just did.
 - **Only when asked:** `replies.only_what_was_asked` drops an action unless the user's own words ask for one (`ACT_WORDS`), and drops memories unless they talk about remembering (`MEMORY_WORDS`). Text on the screen can't start Pointy acting.
@@ -300,7 +302,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 117 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 118 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,
