@@ -2,6 +2,7 @@
 import ctypes
 import ctypes.wintypes as wt
 import os
+import re
 import time
 from pathlib import Path
 
@@ -172,6 +173,38 @@ def windows_on(area):
     user32.EnumWindows(_EnumProc(visit), 0)
     names.discard("")
     return names
+
+
+_sig(user32.GetWindowTextW, ctypes.c_int, [wt.HWND, wt.LPWSTR, ctypes.c_int])
+_sig(user32.ShowWindow, wt.BOOL, [wt.HWND, ctypes.c_int])
+
+
+def window_title(hwnd):
+    buf = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(hwnd, buf, 512)
+    return buf.value
+
+
+def find_window(word):
+    """A top-level window (not Pointy's) whose title has `word` in it ("WhatsApp" finds "(2) WhatsApp - Google
+    Chrome"), or None. A browser only shows its active tab's title, so a tab in the background isn't found."""
+    found = []
+    pat = re.compile(rf"\b{re.escape(word)}\b", re.I)
+
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and window_pid(hwnd) not in OWN_PIDS and pat.search(window_title(hwnd)):
+            found.append(hwnd)
+            return False
+        return True
+
+    user32.EnumWindows(_EnumProc(visit), 0)
+    return found[0] if found else None
+
+
+def bring_to_front(hwnd):
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    user32.SetForegroundWindow(hwnd)
 
 
 _sig(user32.IsClipboardFormatAvailable, wt.BOOL, [wt.UINT])

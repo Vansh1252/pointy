@@ -11,6 +11,7 @@ import numpy as np
 
 from . import brain
 from . import bus
+from . import chat
 from . import config
 from . import ears
 from . import hands
@@ -144,6 +145,10 @@ def act_loop(task, reply, geom, plan=None):
             act, geom = result
             log.info("next action, after waiting: %s %r", act["action"], act["label"] or act["text"])
             continue
+        if act["action"] == "message":  # a fixed recipe, checked at every step, sent only on Enter
+            ending, success = message(task, act)
+            done.append(replies.describe(act))
+            break
         if act["action"] in ("done", "stuck", "none"):
             ending = act["say"] or ("Done." if act["action"] == "done" else
                                     "I'm not sure how to go on from here. Can you take it from here?")
@@ -198,6 +203,27 @@ def act_loop(task, reply, geom, plan=None):
     bus.remember_turn({"role": "assistant", "content": "Actions: " + "; ".join(done) + ". " + ending})
     mouth.speak(ending)
     bus.ui.put(("act_end", (summary, done)))
+
+
+def message(task, act):
+    """Send act["text"] to the person act["label"] in a chat app. Returns (what to say, whether it was sent)."""
+    person, text = act["label"].strip(), act["text"].strip()
+    if not person or not text:
+        return "Who should I send it to, and what should it say?", False
+    app = chat.app_for(task, person, win32.window_title(win32.user32.GetForegroundWindow()))
+    if not app:
+        return f"Which app should I use to message {person}? Say \"on WhatsApp\", for example.", False
+    name = chat.APPS[app][0]
+    mouth.speak(f"Opening {person}'s chat on {name}.")
+
+    def confirm():
+        bus.ui.put(("notice", f"Press Enter to send it to {person}, or Esc to leave it unsent."))
+        mouth.speak("Press Enter to send it.")
+        return wait_for_go(win32.cursor_pos(), confirm=True)  # always: a message to a person can't be taken back
+    try:
+        return chat.send(app, person, text, confirm, bus.cancel)
+    except RuntimeError as e:
+        return str(e), False
 
 
 def run_cancellable(fn, stop=None):

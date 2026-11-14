@@ -7,7 +7,7 @@ MAX_SHAPES = 8
 NODE_KINDS = ("flow", "timeline", "mindmap")  # diagrams narrated part by part, each drawn while its sentence is spoken
 SKETCH_KINDS = (*NODE_KINDS, "bars", "pie", "line", "picture")
 MAX_TRANSLATE = 25  # blocks of on-screen text translated in one answer
-ACTIONS = ("open", "play", "click", "double_click", "right_click", "type", "key", "scroll_down", "scroll_up")
+ACTIONS = ("open", "play", "message", "click", "double_click", "right_click", "type", "key", "scroll_down", "scroll_up")
 POINTER_ACTIONS = ("click", "double_click", "right_click")  # these need a place on screen
 # Web jobs go straight to the address with the result, in one "open", instead of a home page and clicking around.
 WEB_LINKS = """  For anything on the web, "open" the address that goes straight to the result, in one step: never open a
@@ -22,7 +22,6 @@ WEB_LINKS = """  For anything on the web, "open" the address that goes straight 
   - weather, prices, scores: "google.com/search?q=weather+in+pune"
   - translate: "translate.google.com/?sl=auto&tl=hi&text=good+morning"
   - write an email (they press Send): "mail.google.com/mail/?view=cm&to=a@b.com&su=Hello&body=Hi+there"
-  - a WhatsApp message (they pick the chat): "wa.me/?text=On+my+way"
   - a calendar event: "calendar.google.com/calendar/render?action=TEMPLATE&text=Call&dates=20261112T100000/20261112T110000\""""
 SYSTEM = """You are Pointy, a friendly helper that lives next to the user's cursor on Windows.
 You get a screenshot of their screen and what they just said (spoken, so words may be misheard).
@@ -77,6 +76,9 @@ and only mark what is visible now.
   now"), "act" must do it.
   To play a song or video: if it's on screen, "click" it; otherwise "play" with "text" what to play
   ("khat navjot ahuja", "lofi music"): Pointy opens the top YouTube result and it starts playing.
+  To send a message to a person ("message Viral hi", "send on it to Viral on WhatsApp", "tell Jainil on
+  ClickUp I'm late"): "message", with "label" the person's name as said and "text" only the message itself
+  ("on it", "I'm late"). Pointy opens the chat app, finds them, types it and sends it when the user says so.
   "action": "open" opens a website or an app in one step: "text" is the web address ("youtube.com") or the
   app's name ("Spotify", "Notepad"). Always use "open" to open or go to a site or app - never click around for it.
 {web}
@@ -356,7 +358,8 @@ You see the screen as it is now. Reply with ONLY a JSON object:
   field at bbox_2d), "key" (presses "text", e.g. "enter", "ctrl+s"), "scroll_down", "scroll_up",
   "done" when the task is finished, or "stuck" when you can't see how to continue. If the page is still
   loading, answer "stuck" with "say": "waiting for page" and you will be asked again.
-  To play a song or video, use "play".
+  To play a song or video, use "play". To send a message to a person, use "message": "label" is the
+  person's name, "text" only the message itself; Pointy finds them in the chat app and sends it.
 {web}
 - "target": the number of the thing to act on from "Things you can act on" (Pointy then acts on exactly that one). 0 when
   it isn't in the list or there is nothing to act on; then give bbox_2d.

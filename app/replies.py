@@ -210,7 +210,7 @@ CLIP_WORDS = re.compile(r"\bcop(y|ied)\b|\bclipboard|\bpaste", re.I)
 # screen (a web page can say "open evil.com"), not from the user, so it's dropped.
 ACT_WORDS = re.compile(r"\b(open|go to|goto|visit|navigate|launch|start|run|click|tap|press|hit|type|write|fill|"
                        r"enter|scroll|close|search|google|look up|find|play|pause|stop|turn (on|off|up|down)|switch|"
-                       r"enable|disable|select|check|uncheck|save|send|submit|sign|log ?in|do (it|this|that)|for me|"
+                       r"enable|disable|select|check|uncheck|save|send|submit|message|dm|ping|sign|log ?in|do (it|this|that)|for me|"
                        r"mute|unmute|maximi[sz]e|minimi[sz]e|zoom|undo|redo|refresh|reload|delete|remove|add|"
                        r"bookmark|download|upload|copy|paste|make|change|set|show|hide|move|drag|"
                        r"yes|yeah|yep|sure|ok|okay|go ahead|go on|carry on|continue)\b", re.I)
@@ -221,7 +221,7 @@ MEMORY_WORDS = re.compile(r"\bremember|\bforget|\bkeep in mind|\bnote that|\bmy 
 NOT_ACTING = "I can do that for you. Just ask me to, in your own words."
 # "Open YouTube and play Khat", "click the first video": small models often answer "I'll do it" but only point.
 # These words mean do it, unless the user is asking how or where ("where do I click?").
-DO_WORDS = re.compile(r"\b(open|go to|play|click|tap|press|type|scroll|close|launch|search|google|send|submit|reply)\b", re.I)
+DO_WORDS = re.compile(r"\b(open|go to|play|click|tap|press|type|scroll|close|launch|search|google|send|submit|reply|message|dm|ping)\b", re.I)
 YOUTUBE_SEARCH = re.compile(r"youtube\.com/results\?search_query=([^&#]+)", re.I)
 
 
@@ -349,6 +349,8 @@ def describe(act):
             "key": "Press", "scroll_down": "Scroll down", "scroll_up": "Scroll up"}.get(act["action"], act["action"])
     if act["action"] == "type":
         return f"{what} \"{act['text']}\"" + (f" into {act['label']}" if act["label"] else "")
+    if act["action"] == "message":
+        return f"Message {act['label']}: \"{act['text']}\""
     if act["action"] in ("key", "open", "play"):
         return f"{what} {act['text']}"
     return f"{what} {act['label']}".strip()

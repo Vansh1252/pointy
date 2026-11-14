@@ -308,6 +308,51 @@ def test_asked_to_make_it_but_the_reply_refused_or_was_cut_off_makes_it_anyway()
         brain.ask, conversation.make = real
     assert made == [("make a 3D solar system", "Here it comes.")]
 
+def test_message_finds_the_person_types_it_and_sends_only_on_enter():
+    from app import chat
+    assert chat.app_for("send on it to viral on whatsapp", "Viral") == "whatsapp"
+    assert chat.app_for("message Viral hi", "Viral", "ClickUp - Google Chrome") == "clickup"  # the chat app in front
+    assert chat.app_for("message Viral hi", "Viral", "Notepad") is None  # anyone's guess: ask
+    assert chat.names("Viral", "Viral Deshle, online") and chat.names("viral deshle", "Viral Deshle")
+    assert not chat.names("Viral", "Viralkumar") and not chat.names("Ravi", "Viral Deshle")
+    screens = [[((0, 0, 300, 40), "field", "Search or start a new chat")],  # WhatsApp has opened
+               [((0, 60, 300, 120), "item", "Viral Deshle, last message: ok")],  # the search found him
+               [((400, 900, 1500, 940), "field", "Type a message")]]  # his chat is open
+    clicks, typed, keys, said = [], [], [], []
+    real = (uia.on_screen, chat._click, chat.bring_up, hands.type_text, hands.perform, chat.memory.remember,
+            chat.memory.load_memories, chat.time.sleep)
+    try:
+        uia.on_screen = lambda geom, limit=80: screens[min(len(clicks), 2)]
+        chat._click, chat.bring_up = lambda rect: clicks.append(rect), lambda app: None
+        hands.type_text = typed.append
+        hands.perform = lambda act, rect: keys.append(act["text"])
+        chat.memory.remember = lambda facts: said.extend(facts) or (facts, [])
+        chat.memory.load_memories = lambda: [{"id": 1, "text": "Viral is on WhatsApp."}]
+        chat.time.sleep = lambda s: None
+        assert chat.app_for("message Viral hi", "Viral") == "whatsapp"  # remembered from last time
+        line, sent = chat.send("whatsapp", "Viral", "on it", confirm=lambda: True)
+        assert sent and line == 'Sent "on it" to Viral on WhatsApp.'
+        assert typed == ["Viral", "on it"] and keys == ["enter"] and said == ["Viral is on WhatsApp."]
+        assert [c[1] for c in clicks] == [0, 60, 900]  # search box, Viral, the message box
+        clicks.clear(); typed.clear(); keys.clear()
+        line, sent = chat.send("whatsapp", "Viral", "on it", confirm=lambda: False)  # Esc: typed, never sent
+        assert not sent and keys == [] and "didn't send" in line
+        clicks.clear()
+        screens[1] = [((0, 60, 300, 120), "item", "Ravi Kumar")]  # nobody called Viral
+        chat.STEP_WAIT = 0
+        try:
+            chat.send("whatsapp", "Viral", "on it", confirm=lambda: True)
+            raise AssertionError("sent to the wrong person")
+        except RuntimeError as e:
+            assert "couldn't find Viral" in str(e)
+    finally:
+        (uia.on_screen, chat._click, chat.bring_up, hands.type_text, hands.perform, chat.memory.remember,
+         chat.memory.load_memories, chat.time.sleep) = real
+        chat.STEP_WAIT = 8.0
+    act = replies.parse_act({"action": "message", "label": "Viral", "text": "hi"})
+    assert act["action"] == "message" and replies.describe(act) == 'Message Viral: "hi"'
+    assert replies.wants_action("message viral hi", {"act": replies.parse_act(None), "steps": []})
+
 def test_play_opens_the_top_youtube_video_and_ends_the_task():
     page = ('{"adSlotRenderer":{"videoId":"AAAAAAAAAAA"}},{"videoRenderer":{"videoId":"LUgpPmj6nR8","thumbnail":{},'
             '"title":{"runs":[{"text":"Navjot Ahuja - Khat \\u0026 More (Official Audio)"}]}}},'
