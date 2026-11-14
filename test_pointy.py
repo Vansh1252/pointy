@@ -20,6 +20,9 @@ skills.FILE = Path(tempfile.mkdtemp()) / "skills.json"  # never touch the real s
 skills.FIND_EVERY = 0
 screen.mouse_monitor = lambda: GEOM
 brain.verify = lambda task, done: (True, "")  # after a task, the screen shows it's done (unless a test says not)
+from app import direct
+DIRECT = direct.act
+direct.act = lambda question: None  # tests of the model's path; the plain-command shortcut has its own test
 from app import history
 history.FILE = Path(tempfile.mkdtemp()) / "history.jsonl"  # never touch the real chat log
 config.cfg.update(fast=False, setup_done=True, speech=True)
@@ -416,6 +419,47 @@ def test_message_finds_the_person_types_it_and_sends_only_on_enter():
     assert act["action"] == "message" and replies.describe(act) == 'Message Viral: "hi"'
     assert replies.wants_action("message viral hi", {"act": replies.parse_act(None), "steps": []})
 
+def test_plain_commands_are_done_without_the_model():
+    real_apps = hands.start_apps
+    hands.start_apps = lambda: {"Calculator": "calc", "Notepad": "np", "Get Help": "help", "Spotify": "sp"}
+    try:
+        got = lambda q: (lambda a: a and (a["action"], a["text"], a["label"]))(DIRECT(q))  # noqa: E731
+        assert got("Open YouTube.") == ("open", "youtube.com", "")
+        assert got("I need the calculator") == ("open", "calculator", "")
+        assert got("open spotify") == ("open", "spotify", "")  # the installed app, before the website
+        assert got("hey pointy, open github.com please") == ("open", "github.com", "")
+        assert got("search amazon for running shoes") == ("open", "amazon.in/s?k=running+shoes", "")
+        assert got("open spotify and search for arijit singh") == ("open", "open.spotify.com/search/arijit+singh", "")
+        assert got("google best laptops under 50000") == ("open", "google.com/search?q=best+laptops+under+50000", "")
+        assert got("google maps") == ("open", "google.com/maps", "")
+        assert got("bro open youtube and play khat song") == ("play", "khat song", "")
+        assert got("play some lofi music for me") == ("play", "lofi music", "")
+        assert got("send on it to Viral on WhatsApp") == ("message", "on it", "Viral")
+        assert got("tell Ravi on slack I'm running late") == ("message", "I'm running late", "Ravi")
+        assert got("scroll down") == ("scroll_down", "", "") and got("press enter") == ("key", "enter", "")
+        assert got("hit control s please") == ("key", "control+s", "")
+        for q in ("open it", "open the first link", "play it", "play the video", "I need help", "tell me a joke",
+                  "open settings and turn on dark mode", "press the save button", "search for cats", "type hello",
+                  "what's on my screen?", "tell viral hi", "how do I open youtube?"):  # the model has to look or think
+            assert DIRECT(q) is None, q
+        did, asked = [], []
+        real = hands.perform, brain.ask, brain.ask_next, conversation.wait_for_go
+        hands.perform = lambda act, rect: did.append((act["action"], act["text"]))
+        brain.ask = brain.ask_next = lambda *a, **k: asked.append(a)
+        conversation.wait_for_go = lambda at, confirm=True: True
+        direct.act = DIRECT
+        try:
+            drain(); bus.cancel.clear()
+            conversation.answer("open youtube")
+            conversation.answer("open it", may_act=False)  # quick actions on someone else's text: never a shortcut
+        finally:
+            hands.perform, brain.ask, brain.ask_next, conversation.wait_for_go = real
+            direct.act = lambda question: None
+        assert did == [("open", "youtube.com")] and len(asked) == 1  # one action, the model never asked about it
+        assert not skills.find("open youtube")  # nothing to remember: it's already instant
+    finally:
+        hands.start_apps = real_apps
+
 def test_play_opens_the_top_youtube_video_and_ends_the_task():
     page = ('{"adSlotRenderer":{"videoId":"AAAAAAAAAAA"}},{"videoRenderer":{"videoId":"LUgpPmj6nR8","thumbnail":{},'
             '"title":{"runs":[{"text":"Navjot Ahuja - Khat \\u0026 More (Official Audio)"}]}}},'
@@ -448,6 +492,14 @@ def test_play_opens_the_top_youtube_video_and_ends_the_task():
     act = {"action": "open", "text": "youtube.com/results?search_query=lofi"}
     replies.play_not_search(act, "search youtube for lofi")  # asked to search: the results page is right
     assert act["action"] == "open"
+    act = {"action": "open", "text": "youtube.com"}  # "open youtube and play X" came back as only "open youtube"
+    replies.play_not_search(act, "bro open youtube and play khat song")
+    assert act == {"action": "play", "text": "khat song"}
+    for q, site in (("open youtube and play it", "youtube.com"), ("play the first one", "youtube.com"),
+                    ("open spotify and play khat", "open.spotify.com")):  # what's on screen, or another site: left alone
+        act = {"action": "open", "text": site}
+        replies.play_not_search(act, q)
+        assert act["action"] == "open", q
     assert replies.wants_action("search amazon for running shoes", {"act": replies.parse_act(None)})
 
 def test_next_action_picks_a_real_control_from_the_list():

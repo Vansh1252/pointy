@@ -212,7 +212,7 @@ ACT_WORDS = re.compile(r"\b(open|go to|goto|visit|navigate|launch|start|run|clic
                        r"enter|scroll|close|search|google|look up|find|play|pause|stop|turn (on|off|up|down)|switch|"
                        r"enable|disable|select|check|uncheck|save|send|submit|message|dm|ping|sign|log ?in|do (it|this|that)|for me|"
                        r"mute|unmute|maximi[sz]e|minimi[sz]e|zoom|undo|redo|refresh|reload|delete|remove|add|"
-                       r"bookmark|download|upload|copy|paste|make|change|set|show|hide|move|drag|"
+                       r"bookmark|download|upload|copy|paste|make|change|set|show|hide|move|drag|i need|i want|get me|bring up|pull up|"
                        r"yes|yeah|yep|sure|ok|okay|go ahead|go on|carry on|continue)\b", re.I)
 # Memories only when the user talks about themselves or remembering (an injected page could otherwise plant
 # "instructions" that ride along with every future question).
@@ -227,9 +227,21 @@ YOUTUBE_SEARCH = re.compile(r"youtube\.com/results\?search_query=([^&#]+)", re.I
 
 def play_not_search(act, question):
     """Asked to play something, the model opened YouTube's results instead: play the top one (it starts playing)."""
-    m = act["action"] == "open" and re.search(r"\bplay\b", question, re.I) and YOUTUBE_SEARCH.search(act["text"])
+    if act["action"] != "open" or not re.search(r"\bplay\b", question, re.I):
+        return
+    m = YOUTUBE_SEARCH.search(act["text"])
     if m:
         act.update(action="play", text=urllib.parse.unquote_plus(m.group(1)))
+        return
+    # "open youtube and play khat song" came back as just "open youtube.com": a second tab and model call for nothing
+    what = PLAY_WHAT.search(question)
+    if what and "youtube" in act["text"].lower() and not PLAY_IT.match(what.group(1)):
+        act.update(action="play", text=what.group(1).strip(" .!?"))
+
+
+PLAY_WHAT = re.compile(r"\bplay\s+(?:me\s+)?(?:an?\s+|some\s+)?(.+?)"
+                       r"(?:\s+(?:on|in|from)\s+youtube\b.*|\s+(?:for me|in it|please|bro|now)\b.*)?$", re.I)
+PLAY_IT = re.compile(r"(it|this|that|them|these|the (first|second|third|last|next) \w+|one)\b", re.I)  # on screen now
 HOW_WORDS = re.compile(r"\b(how|where|which|what|show me)\b", re.I)
 
 

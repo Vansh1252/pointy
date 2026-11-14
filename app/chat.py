@@ -49,7 +49,10 @@ TAIL = re.compile(r"\s+(?:please|bro|in it|now)\s*[.!?]*$", re.I)
 SEND = re.compile(r"^(?:send|write)\s+(?:a\s+message\s+)?(?:saying\s+)?(?P<text>.+?)\s+to\s+(?P<who>\w+(?:\s+(?-i:[A-Z])\w+)?)$", re.I)
 TO_WHO = re.compile(rf"^(?:message|text|tell|ping|dm|reply to|send|write to|{APP_WORDS})\s+(?P<who>\w+(?:\s+(?-i:[A-Z])\w+)?)"
                     r"(?:\s+(?:that|saying|to say|and say))?[\s,:]+(?P<text>.+)$", re.I)
-NOT_A_NAME = {"a", "the", "message", "him", "her", "them", "to", "my", "this", "that", "it", "hi", "hello"}
+NOT_A_NAME = {"a", "the", "message", "him", "her", "them", "to", "my", "this", "that", "it", "hi", "hello", "me",
+              "us", "everyone", "you", "someone", "an", "some"}
+GREETINGS = {"hey", "please", "can", "are", "is", "what", "when", "where", "why", "how", "good", "thanks", "thank",
+             "sorry", "yes", "no", "ok", "okay", "call", "let", "will", "meeting", "happy"}
 
 
 def parse(question):
@@ -60,9 +63,16 @@ def parse(question):
         q = TAIL.sub("", q).strip(" .!?")
     for pat in (SEND, TO_WHO):
         m = pat.match(q)
-        if (m and m.group("who").lower() not in NOT_A_NAME and m.group("text").strip()
-                and m.group("text").lower().strip(" .") not in ("a message", "message", "a text", "a msg", "a dm")):
-            return m.group("who"), m.group("text").strip(" .\"'")
+        if not m:
+            continue
+        who, text = m.group("who"), m.group("text")
+        first, _, second = who.partition(" ")
+        if second and (len(second) < 3 or second.lower() in NOT_A_NAME | GREETINGS):  # "Viral Hello there", "Ravi I'm late"
+            who, text = first, f"{second} {text}" if pat is TO_WHO else text
+            text = re.sub(r"^(I) (['’]\w+)", r"", text)
+        if (who.lower() not in NOT_A_NAME and text.strip()
+                and text.lower().strip(" .") not in ("a message", "message", "a text", "a msg", "a dm")):
+            return who, text.strip(" .\"'")
     return None
 
 

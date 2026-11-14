@@ -13,6 +13,7 @@ from . import brain
 from . import bus
 from . import chat
 from . import config
+from . import direct
 from . import ears
 from . import hands
 from . import llm
@@ -206,6 +207,9 @@ def act_loop(task, reply, geom, plan=None):
             ending = f"Playing {played}." if played else f"I couldn't find \"{act['text']}\", so I opened YouTube's results for it."
             success = bool(played)
             break
+        if act.get("direct"):  # a plain command, done: nothing to look at or work out next
+            ending, success, learned = "Done.", True, False
+            break
         if act.get("from_skill") and not plan:  # the saved skill's last step is done: did it still work?
             time.sleep(1.5)
             ok, said = finished(task, done) if acted else (True, "")
@@ -311,7 +315,14 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
     early["text"] = early["handle"] = None
     question["id"] += 1
     qid, stop = question["id"], threading.Event()
-    plan = skills.find(text) if may_act and not region and not extra else None
+    plain = may_act and not region and not extra  # the user's own words, about nothing in particular on screen
+    now = direct.act(text) if plain else None
+    if now:  # a plain command: no need to ask the model
+        log.info("doing %r directly, without the model: %s", text, replies.describe(now))
+        bus.remember_turn({"role": "user", "content": text})
+        act_loop(text, {"say": "", "act": now}, screen.mouse_monitor())
+        return
+    plan = skills.find(text) if plain else None
     if plan:  # done this before: do it again the same way, without asking the model
         log.info("doing %r from a saved skill (%d steps), without the model", text, len(plan))
         bus.remember_turn({"role": "user", "content": text})

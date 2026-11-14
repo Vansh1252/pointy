@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 115 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 116 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -34,6 +34,7 @@ Each module has one job. The groups below follow the path a question takes.
 | `bus.py` | What the threads share: the `ui` queue, the `jobs` and `task_jobs` queues, the conversation `history`, and the `cancel` / `paused` events. |
 | `win32.py` | Every direct Windows API call: DPI awareness, the clipboard, process names, the cursor and fullscreen detection. `OWN_PIDS` says which windows are Pointy's own (Electron's process id arrives in `POINTY_UI_PID`). |
 | `memory.py` | Lasting facts about the user, stored in `memory.json` and added to every request. |
+| `direct.py` | Plain commands done without the model: open a site or app, search a site, play, press keys, scroll, message a person. `direct.act(question)` gives the action, or None when the model has to look or think. |
 | `skills.py` | Tasks done before, saved as steps by control name and replayed without the model (`skills.json`). |
 | `history.py` | The chat log on disk (`history.jsonl`), shown in the panel after a restart. The model never sees it. |
 
@@ -299,7 +300,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 ## Tests
 
-`test_pointy.py` holds 115 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
+`test_pointy.py` holds 116 checks, and runs without a model, microphone or real screen. Fake HTTP servers stand in for the model, including one that streams slowly and one that rejects optional parameters. The checks cover:
 - reading and repairing replies, and settings checks,
 - one-at-a-time questions and Esc cancelling,
 - hotkey combinations and pynput's argument style,
@@ -312,6 +313,10 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - a cancelled question hanging up and staying quiet, stale links, the Ollama re-check, and every `bus.ui` event kind having a handler in `main.handle`.
 
 Run the tests after every change. `pyflakes app/` catches unused imports and names that don't exist.
+
+## The task suite
+
+`eval_tasks.py` measures how often Pointy decides the right thing. Each case is what a user says and what must come out (`CASES`). It runs `conversation.answer` itself, with everything that does something (`act_loop`, `make`, `present`, `watch`, reminders, web search, memory) swapped for a recorder, so the model and every guard after it are tested and nothing touches the PC. The screenshot is a plain colour, so results repeat. The first run on qwen3-vl 8B scored 19 of 34; the failures were plain commands the model fumbled, which is why `direct.py` exists. Add a case whenever a log shows Pointy deciding wrong, then fix it and watch the number.
 
 ## Known limits
 
