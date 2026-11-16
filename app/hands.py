@@ -61,6 +61,12 @@ def perform(act, rect):
         open_target(act["text"])
     elif a == "play":
         return play(act["text"])
+    elif a == "setting":  # only ever from direct.py: the model has no such action
+        from . import settings
+        return settings.apply(act["text"])
+    elif a == "file":
+        from . import files
+        files.apply(act["text"])
 
 
 def play(what):

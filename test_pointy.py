@@ -2133,6 +2133,85 @@ def test_the_whole_answer_is_read_out_in_card_order():
     assert conversation.make_title("I'll create a 3D interactive solar system where planets orbit") == "3D interactive solar system"
     assert conversation.make_title("A focus timer: 25 minutes") == "Focus timer"
 
+def test_windows_settings_are_changed_by_name():
+    from app import settings
+    for q, cmd in (("volume to 30", "volume 30"), ("set the volume to 45%", "volume 45"), ("volume up", "volume +10"),
+                   ("turn it down", "volume -10"), ("mute", "mute on"), ("unmute the sound", "mute off"),
+                   ("dark mode", "dark on"), ("switch to light mode", "dark off"), ("turn off dark mode", "dark off"),
+                   ("turn on bluetooth", "bluetooth on"), ("turn wifi off", "wifi off"), ("wi-fi on", "wifi on"),
+                   ("brightness to 50", "brightness 50"), ("make it brighter", "brightness +20"), ("lock my pc", "lock"),
+                   ("open bluetooth settings", "page bluetooth"), ("display settings", "page display"),
+                   ("turn on airplane mode", "page airplane mode")):  # no safe switch for that one: its page
+        assert settings.parse(q) == cmd, q
+    for q in ("open settings", "turn on the lights", "mute the tab", "volume", "open chrome settings", "what is dark mode"):
+        assert settings.parse(q) is None, q
+    assert settings.stepped(95, "+10") == 100 and settings.stepped(5, "-10") == 0 and settings.stepped(40, "250") == 100
+    assert DIRECT("bro set the volume to 30 please")["text"] == "volume 30"
+    did, said = [], []
+    real = settings.volume, settings.radio, conversation.wait_for_go, brain.ask, mouth.speak
+    settings.volume = lambda value=None, mute=None: did.append(("volume", value, mute)) or 30
+    settings.radio = lambda kind, on=None: did.append((kind, on)) or "Bluetooth is on."
+    conversation.wait_for_go = lambda at, confirm=True: did.append("waited") or True
+    brain.ask = lambda *a, **k: did.append("asked the model")
+    mouth.speak = lambda text, *a, **k: said.append(text)
+    direct.act = DIRECT
+    try:
+        drain(); bus.cancel.clear()
+        conversation.answer("volume to 30")
+        conversation.answer("turn on bluetooth")
+        conversation.answer("mute")
+    finally:
+        settings.volume, settings.radio, conversation.wait_for_go, brain.ask, mouth.speak = real
+        direct.act = lambda question: None
+    assert did == [("volume", "30", None), ("bluetooth", True), ("volume", None, True)]  # at once: no model, no waiting
+    assert said == ["Volume is at 30.", "Bluetooth is on.", "Muted."]  # what it is now, not just "Done"
+
+def test_files_are_found_by_name_kind_and_date():
+    from app import files
+    import os
+    root = Path(tempfile.mkdtemp())
+    now = time.time()
+    def make(name, days_ago):
+        f = root / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+        os.utime(f, (now - days_ago * 86400,) * 2)
+        return f
+    resume, old = make("Vansh_Resume_2026.pdf", 3), make("work/old resume.docx", 40)
+    make("setup_resume.exe", 0); make("unpacked/a/b/deep.pdf", 0); make("notes.txt", 1)
+    names = lambda q: sorted(f.name for f, _ in files.search(files.parse(q), roots=[root], now=now))  # noqa: E731
+    assert names("find my resume") == ["Vansh_Resume_2026.pdf", "old resume.docx"]  # never the program
+    assert [t for _, t in files.search(files.parse("find my resume"), roots=[root])] == sorted(
+        (t for _, t in files.search(files.parse("find my resume"), roots=[root])), reverse=True)  # newest first
+    assert names("open my resume pdf") == ["Vansh_Resume_2026.pdf"]
+    assert names("open the latest pdf file") == ["Vansh_Resume_2026.pdf"]  # without a name: not inside unpacked folders
+    assert names("find the deep file") == ["deep.pdf"]  # with a name: looked for further down
+    assert names("find my passport") == []
+    want = files.parse("open the pdf i downloaded yesterday")
+    assert want["place"] == "downloads" and want["when"] == "yesterday" and want["exts"] == {".pdf"} and not want["show"]
+    assert files.parse("where is my budget spreadsheet")["show"] and files.parse("open downloads") == {"folder": "downloads"}
+    assert files.parse("open my music folder") == {"folder": "music"}
+    for q in ("open music", "open that pdf", "open youtube", "find shoes on amazon", "open this file", "find the bug"):
+        assert files.parse(q) is None, q  # an app, something on screen, or not a file at all
+    since, until = files.period("yesterday", now)
+    assert until - since == 86400 and until <= now < until + 86400
+    try:
+        files.apply(f"open {root / 'setup_resume.exe'}")
+        raise AssertionError("a program was opened")
+    except RuntimeError:
+        pass
+    real = files.search
+    files.search = lambda want, roots=None, now=None: [(resume, now), (old, 0)]
+    try:
+        act = DIRECT("find my resume")
+        assert act["action"] == "file" and act["text"] == f"show {resume}" and "newest of 2" in act["say"]
+        assert DIRECT("open my resume")["text"] == f"open {resume}"
+        files.search = lambda want, roots=None, now=None: []
+        assert DIRECT("find my resume") is None  # nothing found: the model gets the question
+    finally:
+        files.search = real
+    assert replies.describe(DIRECT("open downloads")) == "Open downloads"
+
 if __name__ == "__main__":
     conversation.start_worker()
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]

@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 118 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 120 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -34,7 +34,9 @@ Each module has one job. The groups below follow the path a question takes.
 | `bus.py` | What the threads share: the `ui` queue, the `jobs` and `task_jobs` queues, the conversation `history`, and the `cancel` / `paused` events. |
 | `win32.py` | Every direct Windows API call: DPI awareness, the clipboard, process names, the cursor and fullscreen detection. `OWN_PIDS` says which windows are Pointy's own (Electron's process id arrives in `POINTY_UI_PID`). |
 | `memory.py` | Lasting facts about the user, stored in `memory.json` and added to every request. |
-| `direct.py` | Plain commands done without the model: open a site or app, search a site, play, press keys, scroll, message a person. `direct.act(question)` gives the action, or None when the model has to look or think. |
+| `direct.py` | Plain commands done without the model: open a site or app, search a site, play, press keys, scroll, message a person, change a Windows setting (`settings.py`), find a file (`files.py`). `direct.act(question)` gives the action, or None when the model has to look or think. |
+| `settings.py` | Windows settings by name. `parse` turns the words into a short command ("volume 30", "bluetooth on", "page display"); `apply` does it and returns what to say. Volume and mute go through the Windows audio API, dark mode through the registry, Bluetooth and Wi-Fi through Windows' own radio switch (a PowerShell call), brightness through WMI (laptop screens only), and pages through `ms-settings:` links. The `setting` action exists only for `direct.py`: the model can't ask for it. |
+| `files.py` | Find my files. `parse` reads the name words, kind, folder and date from the sentence; `search` walks the user's own folders (found through Windows, so OneDrive-moved ones work) and returns matches newest first; `apply` opens the file, shows it in File Explorer, or opens the folder. Programs and scripts (`RUNS`) are never matched or opened. When nothing matches, the question goes to the model as usual. The `file` action also exists only for `direct.py`. |
 | `learn.py` | Show me once: watches the user do a task ("watch me open my mail") and saves it as a taught skill. `Watcher` turns clicks and keys into steps: a click becomes the named control under it (`uia.controls_at`), typing becomes one `type` step for the field clicked, a key combo becomes a `key` step, and the app in front changing becomes an `open` step (clicks on the taskbar and typing in Start are dropped: only the app they bring up counts). Password boxes are never recorded. |
 | `skills.py` | Tasks done before, saved as steps by control name and replayed without the model (`skills.json`). |
 | `history.py` | The chat log on disk (`history.jsonl`), shown in the panel after a restart. The model never sees it. |

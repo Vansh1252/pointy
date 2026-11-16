@@ -4,7 +4,7 @@ import json
 import re
 import urllib.parse
 
-from . import prompts
+from . import prompts, settings
 
 
 def _box(v):
@@ -407,6 +407,11 @@ def describe(act):
         return f"{what} \"{act['text']}\"" + (f" into {act['label']}" if act["label"] else "")
     if act["action"] == "message":
         return f"Message {act['label']}: \"{act['text']}\""
+    if act["action"] == "setting":
+        return settings.describe(act["text"])
+    if act["action"] == "file":
+        kind, _, what = act["text"].partition(" ")
+        return f"{'Show' if kind == 'show' else 'Open'} {what}"
     if act["action"] in ("key", "open", "play"):
         return f"{what} {act['text']}"
     return f"{what} {act['label']}".strip()

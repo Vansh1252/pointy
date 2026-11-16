@@ -42,6 +42,9 @@ CASES = [
     # keys, typing, scrolling
     ("scroll down", {"act": "scroll_down"}),
     ("press enter", {"act": "key", "text": "enter"}),
+    ("set the volume to 30", {"act": "setting", "text": "volume 30"}),
+    ("turn on dark mode", {"act": "setting", "text": "dark on"}),
+    ("open bluetooth settings", {"act": "setting", "text": "page bluetooth"}),
     ("type hello world", {"act": "type", "text": "hello world"}),
     # make something live
     ("make a 3D solar system", {"make": "solar"}),

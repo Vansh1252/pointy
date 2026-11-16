@@ -1,11 +1,11 @@
 """Commands clear enough to do without asking the model: "open youtube", "press enter", "scroll down", "play lofi",
-"search amazon for shoes", "send on it to Viral on WhatsApp". Done at once (a model call is 5-30 s, and a small model
+"search amazon for shoes", "volume to 30", "find my resume", "send on it to Viral on WhatsApp". Done at once (a model call is 5-30 s, and a small model
 gets these wrong surprisingly often: it opens a site's home page for a search, or says "I pressed Enter" and
 doesn't). Anything not exactly one of these shapes goes to the model as before."""
 import re
 import urllib.parse
 
-from . import chat, hands, replies, win32
+from . import chat, files, hands, replies, settings, win32
 
 LEAD = re.compile(r"^(?:(?:hey |ok |okay )?pointy[,.!]?\s*|bro[,.!]?\s*|please\s+|(?:can|could|will|would) you\s+|"
                   r"just\s+|now\s+)+", re.I)
@@ -45,7 +45,7 @@ ON_SCREEN = re.compile(r"\b(it|this|that|these|those|them|here|there|first|secon
                        r"folder|video|result|one)\b", re.I)  # about what's on screen now: the model has to look
 
 
-def _act(action, text="", label="", say=""):
+def _act(action, text="", say="", label=""):
     return {"action": action, "box": None, "text": text, "label": label, "say": say, "direct": True}
 
 
@@ -59,6 +59,9 @@ def act(question):
     m = SCROLL.match(q)
     if m:
         return _act("scroll_" + m.group(1).lower())
+    setting = settings.parse(q)  # "volume to 30", "dark mode", "turn on bluetooth"
+    if setting:
+        return _act("setting", setting)
     m = PRESS.match(q)
     if m:
         keys = re.sub(r"\s*(?:\+|\bplus\b|\s)\s*", "+", m.group("keys").strip().lower())
@@ -69,7 +72,7 @@ def act(question):
         return _act("type", m.group("text").strip(), say="Typing it.")
     got = chat.parse(question)  # only with an app to send it in: named, or remembered for this person
     if got and chat.app_for(question, got[0], win32.window_title(win32.user32.GetForegroundWindow())):
-        return _act("message", got[1], got[0])
+        return _act("message", got[1], label=got[0])
     if " " in q and q.lower() in HOME:  # "google maps", "google docs": the site itself, not a search for "maps"
         return _act("open", HOME[q.lower()], say=f"Opening {q}.")
     for pat in SEARCHES:
@@ -81,6 +84,9 @@ def act(question):
         what = replies.PLAY_WHAT.search(q)
         if what and not ON_SCREEN.search(what.group(1)) and not re.match(r"(the|my|our)\b", what.group(1), re.I):
             return _act("play", what.group(1).strip(" .!?"))
+    want = files.parse(q)  # "open downloads", "find my resume", "open the pdf I downloaded yesterday"
+    if want and "folder" in want:
+        return _act("file", *files.find(want))
     m = OPEN.match(q)
     if m and " and " not in q and not ON_SCREEN.search(m.group("what")):
         what = m.group("what").strip()
@@ -92,4 +98,5 @@ def act(question):
             return _act("open", HOME[what.lower()], say=f"Opening {what}.")
         if hands.SITE.match(what.replace(" ", "")) and "." in what:
             return _act("open", what.replace(" ", ""), say=f"Opening {what}.")
-    return None
+    found = want and files.find(want)  # after apps and sites: "open my spotify" is the app, not a file named so
+    return _act("file", *found) if found else None
