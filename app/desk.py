@@ -25,8 +25,14 @@ WINDOW = [
     (rf"^(?P<how>minimi[sz]e|maximi[sz]e|restore) (?P<a>.+?)$", "show"),
     (rf"^make (?P<a>.+?) (?:full ?screen|bigger|full size)$", "max"),
     (r"^(?:switch|go back|change) to (?P<a>.+?)(?: window)?$", "front"),
+    (r"^(?:force (?:close|quit)|kill|end task(?: on| for)?) (?P<a>.+?)(?: window| app)?$", "kill"),
     (r"^close (?P<a>.+?)(?: window| app)?$", "close"),
 ]
+FROZEN = re.compile(r"^(?:close|kill|force (?:close|quit)|end|fix|unfreeze) (?:the |this |that )?(?:frozen|hung|stuck|"
+                    r"not responding|unresponsive) (?:app|window|program)$|^(?:my |the )?(?:app|window|pc|computer) is "
+                    r"(?:frozen|stuck|not responding|hanging)$", re.I)
+NEVER_KILL = {"explorer", "dwm", "csrss", "winlogon", "lsass", "services", "svchost", "smss", "wininit",
+              "searchhost", "startmenuexperiencehost", "shellexperiencehost", "textinputhost"}  # Windows itself
 # Window names people say -> the program's name, when its titles don't say it.
 ALIAS = {"vs code": "code", "vscode": "code", "visual studio code": "code", "file explorer": "explorer",
          "explorer": "explorer", "word": "winword", "excel": "excel", "powerpoint": "powerpnt", "edge": "msedge",
@@ -68,9 +74,17 @@ def label(hwnd):
     return title.rsplit(" - ", 1)[-1].strip() or title
 
 
+def frozen(among=None):
+    """The windows that aren't responding (Windows' own "Not responding"), front first."""
+    return [w[0] for w in (windows() if among is None else among) if win32.user32.IsHungAppWindow(wt.HWND(w[0]))]
+
+
 def parse(q):
     """("key", keys, say) for a media or tab key; ("window", command, say) for a window; None otherwise."""
     q = " ".join(q.lower().split()).strip(" .!?")
+    if FROZEN.match(q):
+        hung = frozen()
+        return ("window", f"kill {int(hung[0])}", "") if hung else None
     for pat, key, say in MEDIA:
         if re.fullmatch(pat, q):
             return "key", key, say
@@ -93,6 +107,8 @@ def parse(q):
             return "window", f"split {int(left)} {int(right)}", ""
         if kind == "side":
             return "window", f"{m.group(2)} {int(a)}", ""
+        if kind == "kill" and Path(win32.process_name(a)).stem.lower() in NEVER_KILL:
+            return None  # "end task explorer" takes the taskbar with it: leave Windows' own programs alone
         if kind == "show":
             return "window", f"{ {'mi': 'min', 'ma': 'max', 're': 'restore'}[m.group('how')[:2]]} {int(a)}", ""
         return "window", f"{kind} {int(a)}", ""
@@ -104,7 +120,8 @@ def describe(cmd):
     names = [label(int(i)) for i in ids]
     return {"split": f"Put {names[0]} on the left and {names[-1]} on the right", "left": f"Put {names[0]} on the left",
             "right": f"Put {names[0]} on the right", "min": f"Minimise {names[0]}", "max": f"Maximise {names[0]}",
-            "restore": f"Restore {names[0]}", "front": f"Switch to {names[0]}", "close": f"Close {names[0]}"}[kind]
+            "restore": f"Restore {names[0]}", "front": f"Switch to {names[0]}", "close": f"Close {names[0]}",
+            "kill": f"Force close {names[0]} (anything unsaved in it is lost)"}[kind]
 
 
 def place(hwnd, side):
@@ -145,4 +162,11 @@ def apply(cmd):
         win32.bring_to_front(hwnds[0])
     elif kind == "close":
         win32.user32.PostMessageW(wt.HWND(hwnds[0]), 0x0010, 0, 0)  # WM_CLOSE: the app can still ask to save
+    elif kind == "kill":  # the whole program, as Task Manager's End task does
+        pid, name = win32.window_pid(hwnds[0]), label(hwnds[0])
+        h = ctypes.windll.kernel32.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
+        if not h or not ctypes.windll.kernel32.TerminateProcess(h, 1):
+            raise RuntimeError(f"Windows didn't let me close {name}.")
+        ctypes.windll.kernel32.CloseHandle(h)
+        return f"Closed {name}."
     return ""

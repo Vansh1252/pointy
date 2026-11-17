@@ -5,7 +5,7 @@ doesn't). Anything not exactly one of these shapes goes to the model as before."
 import re
 import urllib.parse
 
-from . import chat, clips, desk, files, hands, instant, notes, reminders, replies, settings, win32
+from . import chat, clips, desk, files, hands, health, instant, notes, reminders, replies, settings, win32
 
 LEAD = re.compile(r"^(?:(?:hey |ok |okay )?pointy[,.!]?\s*|bro[,.!]?\s*|please\s+|(?:can|could|will|would) you\s+|"
                   r"just\s+|now\s+)+", re.I)
@@ -65,6 +65,11 @@ def reply(question):
     said = instant.answer(q)
     if said:
         return {"say": said}
+    got = health.reply(q)  # "how's my battery", "why is my pc slow"
+    if got:
+        return {"say": got[0], "details": got[1]}
+    if desk.FROZEN.match(q) and not desk.frozen():
+        return {"say": "Nothing looks frozen right now: every window is answering Windows."}
     got = notes.reply(q)
     if got:
         return {"say": got[0], "details": got[1], "lists": True}

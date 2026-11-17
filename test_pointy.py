@@ -2362,6 +2362,45 @@ def test_notes_and_the_clipboard_history():
     assert reminders.parse("focus on the text box") is None
 
 
+def test_pc_health_answers_and_force_close():
+    from app import desk, health
+    real = dict(health.DO)
+    health.DO.update({k: (lambda k=k: (k, "")) for k in health.DO})
+    try:
+        for q, kind in (("how's my battery?", "battery"), ("am I charging", "battery"), ("why is my PC so slow", "slow"),
+                        ("what's using my cpu", "slow"), ("check my pc health", "slow"), ("what's eating my ram", "memory"),
+                        ("how much disk space is left", "disk"), ("is my c drive full", "disk"),
+                        ("am I connected to the internet", "network"), ("what's my IP address", "network")):
+            assert health.reply(q) == (kind, ""), q
+        for q in ("what is a battery", "why is the sky blue", "explain memory leaks", "how do I free up disk space on a mac"):
+            assert health.reply(q) is None, q
+        assert REPLY("bro how's my battery")["say"] == "battery"
+    finally:
+        health.DO.update(real)
+    say, _ = health.battery()  # the real one, whatever this PC is
+    assert "Battery is at" in say or "no battery" in say
+    size, used = health.memory()
+    assert 0 < used < size
+    fake = [(11, "notes.txt - Notepad", "notepad"), (22, "Downloads - File Explorer", "explorer"),
+            (33, "Team meeting - Microsoft Teams", "ms-teams")]
+    real_w, real_name, real_hung = desk.windows, win32.process_name, desk.frozen
+    desk.windows = lambda: fake
+    win32.process_name = lambda h: {11: "notepad.exe", 22: "explorer.exe", 33: "ms-teams.exe"}[int(h)]
+    try:
+        assert desk.parse("force close notepad") == ("window", "kill 11", "")
+        assert desk.parse("end task on notepad") == ("window", "kill 11", "")
+        assert desk.parse("kill file explorer") is None  # Windows' own: it takes the taskbar with it
+        assert desk.parse("end the meeting") is None  # "end" alone isn't a force close
+        desk.frozen = lambda among=None: [33]
+        assert desk.parse("close the frozen app") == ("window", "kill 33", "")
+        desk.frozen = lambda among=None: []
+        assert REPLY("close the frozen app")["say"].startswith("Nothing looks frozen")
+        assert conversation.needs_enter({"action": "window", "text": "kill 11"}, first=True) is True  # even in auto mode
+        assert conversation.needs_enter({"action": "window", "text": "close 11"}, first=True) is None
+    finally:
+        desk.windows, win32.process_name, desk.frozen = real_w, real_name, real_hung
+
+
 if __name__ == "__main__":
     conversation.start_worker()
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]

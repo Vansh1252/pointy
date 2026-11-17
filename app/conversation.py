@@ -93,6 +93,8 @@ def needs_enter(act, first):
     Opening what the user just asked for ("open YouTube") goes straight ahead. Anything the model chose later,
     from what's on the screen (which a web page can try to steer), waits for Enter when it could do harm, even in
     auto mode: opening something, or typing and pressing keys in a terminal."""
+    if act["action"] == "window" and act["text"].startswith("kill"):
+        return True  # force closing loses unsaved work: always ask, even in auto mode
     if act["action"] in ("play", "setting", "file", "window"):  # a YouTube video, or the setting, file or window just named
         return None
     if act["action"] == "open":
