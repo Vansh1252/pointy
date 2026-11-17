@@ -2439,9 +2439,9 @@ def test_meeting_notes_are_written_down_and_answered_from():
     for q in ("take a note that the meeting is at 4", "start the meeting", "notes"):
         assert not meeting.START.match(q), q
     loud, quiet = np.full((1600, 1), 0.1, np.float32), np.zeros((1600, 1), np.float32)
-    said = iter(["We'll ship the beta on Friday.", "Vansh will send the budget sheet.", "Sounds good."])
+    said = {20: "We'll ship the beta on Friday.", 15: "Vansh will send the budget sheet.", 12: "Sounds good."}
     real = ears.transcribe, meeting._record_pc, meeting.FOLDER, sys.modules.get("soundcard")
-    ears.transcribe = lambda audio: next(said)
+    ears.transcribe = lambda audio: said[int(np.sum(np.abs(audio) > 0.05)) // 1600]  # by how much talk it got
     def pc(blocks, stop):  # the call: two bits of talk with a pause between, then quiet
         for b in [loud] * 20 + [quiet] * 10 + [loud] * 15 + [quiet] * 10:
             blocks.put(b)
