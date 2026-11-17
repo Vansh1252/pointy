@@ -2429,6 +2429,57 @@ def test_copy_text_off_the_screen():
         screen.grab_region, ocr.read_text, ocr.engine, win32.set_clipboard_text, brain.ask = real
 
 
+def test_meeting_notes_are_written_down_and_answered_from():
+    import sys, types
+    from app import meeting
+    for q in ("take notes of this meeting", "start meeting notes", "start taking notes", "transcribe this call"):
+        assert meeting.START.match(q), q
+    for q in ("stop the meeting notes", "the meeting is over", "stop taking notes"):
+        assert meeting.STOP.match(q), q
+    for q in ("take a note that the meeting is at 4", "start the meeting", "notes"):
+        assert not meeting.START.match(q), q
+    loud, quiet = np.full((1600, 1), 0.1, np.float32), np.zeros((1600, 1), np.float32)
+    said = iter(["We'll ship the beta on Friday.", "Vansh will send the budget sheet.", "Sounds good."])
+    real = ears.transcribe, meeting._record_pc, meeting.FOLDER, sys.modules.get("soundcard")
+    ears.transcribe = lambda audio: next(said)
+    def pc(blocks, stop):  # the call: two bits of talk with a pause between, then quiet
+        for b in [loud] * 20 + [quiet] * 10 + [loud] * 15 + [quiet] * 10:
+            blocks.put(b)
+        stop.wait()
+    meeting._record_pc = pc
+    sys.modules["soundcard"] = types.ModuleType("soundcard")
+    with tempfile.TemporaryDirectory() as d:
+        meeting.FOLDER = Path(d)
+        try:
+            assert REPLY("bro take notes of this meeting")["say"].startswith("Taking notes")
+            assert meeting.status() == "0 min" and REPLY("start meeting notes")["say"].startswith("I'm already")
+            for b in [loud] * 12 + [quiet] * 10:  # the user, into the microphone
+                ears.mic.taps[-1].put(b)
+            for _ in range(100):
+                if len(meeting.state["lines"]) == 3:
+                    break
+                time.sleep(0.05)
+            who = sorted((w, t) for _, w, t in meeting.state["lines"])
+            assert [w for w, _ in who] == ["Them", "Them", "You"], meeting.state["lines"]
+            assert REPLY("what did they just say")["say"]  # the last thing the others said
+            assert REPLY("stop the meeting notes")["say"].startswith("Stopped") and not ears.mic.taps
+            assert meeting.status() == "" and REPLY("stop the meeting notes")["say"].startswith("I'm not")
+            saved = next(Path(d).glob("*meeting.md")).read_text(encoding="utf-8")
+            assert "Them:** We'll ship the beta on Friday." in saved and "budget sheet" in saved
+            note = meeting.note_for("what are my action items from the meeting?")
+            assert "budget sheet" in note and "Them" in note
+            assert meeting.note_for("what's the capital of France") == ""  # not about the meeting: no transcript
+            assert meeting.note_for("what did they say about the beta") != ""
+        finally:
+            meeting.stop()
+            meeting.state["lines"] = []
+            ears.transcribe, meeting._record_pc, meeting.FOLDER = real[:3]
+            if real[3] is None:
+                sys.modules.pop("soundcard", None)
+            else:
+                sys.modules["soundcard"] = real[3]
+
+
 if __name__ == "__main__":
     conversation.start_worker()
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]

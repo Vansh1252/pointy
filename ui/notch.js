@@ -99,6 +99,7 @@ function updateHint() {
   let text, hot = true;
   const g = S.glance || {};
   if (g.follow_up) text = 'Still listening: ask a follow-up';
+  else if (g.meeting) text = 'Taking meeting notes \u00b7 ' + g.meeting;
   else if (g.watching) text = 'Watching: ' + short(g.watching, 26);
   else if (S.taskHint) text = S.taskHint;
   else if (g.reminder) { text = `${g.reminder.when}  ${short(g.reminder.text, 22)}`; hot = false; }

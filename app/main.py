@@ -26,6 +26,7 @@ from . import hotkeys
 from . import intro
 from . import llm
 from . import marks
+from . import meeting
 from . import memory
 from . import mouth
 from . import pagetext
@@ -538,7 +539,7 @@ def glance():
     """What the pill shows when idle: a watch, or the next reminder within 12 hours."""
     upcoming = sorted(reminders.load(), key=lambda r: r["due"])
     nxt = upcoming[0] if upcoming and upcoming[0]["due"] - time.time() < 12 * 3600 else None
-    return {"watching": bus.watching["until"], "hotkey": cfg["hotkey"],
+    return {"watching": bus.watching["until"], "hotkey": cfg["hotkey"], "meeting": meeting.status(),
             "follow_up": time.monotonic() < bus.follow_up["until"],
             "reminder": {"when": reminders.clock(nxt["due"]), "text": nxt["text"]} if nxt else None}
 

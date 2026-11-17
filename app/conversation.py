@@ -18,6 +18,7 @@ from . import ears
 from . import hands
 from . import learn
 from . import llm
+from . import meeting
 from . import memory
 from . import mouth
 from . import ocr
@@ -355,6 +356,7 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
                         "act": None}, None, plan=plan, taught=taught)
         return
     on_say = lambda line: say_early(line, qid)  # noqa: E731
+    extra += meeting.note_for(text)  # "summarise the meeting", "what are my action items"
     result = run_cancellable(lambda: brain.ask(text, list(bus.history), region, extra=extra, on_say=on_say, stop=stop,
                                                   read_page=read_page), stop)
     if result is None:

@@ -260,6 +260,7 @@ class Mic:
         self.recent = collections.deque(maxlen=40)  # the last 4 s while not recording, for the wake word
         self.floor, self.last_loud = 0.003, 0.0      # background noise level; when speech was last heard
         self.input_level = 0.0
+        self.taps = []  # queues that also get every block (meeting notes), whatever Pointy is doing
 
     @property
     def ok(self):
@@ -272,6 +273,8 @@ class Mic:
         loud = rms > max(0.01, 3.5 * self.floor)
         if loud:
             self.last_loud = time.monotonic()
+        for tap in self.taps:
+            tap.put(data.copy())
         if not self.recording.is_set():
             self.recent.append((data.copy(), loud))
         if self.recording.is_set():
