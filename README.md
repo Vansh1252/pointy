@@ -111,6 +111,7 @@ You can change the ask key in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 or
 - **PC health**: "how's my battery?", "why is my PC slow?" (how busy the processor is, and which apps use the most processor and memory, adding up all of Chrome's processes as one), "what's eating my RAM?", "how much disk space is left?", "am I connected?", "what's my IP?". Read from Windows on your PC, in about a second.
 - **Force close**: "close the frozen app" ends a window Windows marks Not responding; "force close Chrome" or "end task on Notepad" ends that app, like Task Manager's End task. It always waits for **Enter**, even in auto mode, because anything unsaved is lost, and it never ends Windows' own programs (File Explorer, the taskbar).
 - **Quick notes**: "note: buy milk", "take a note that the meeting is at 4", "read my notes", "clear my notes". Kept on this PC, listed (with Delete) in the **Memory & reminders** tab, and sent to your model with each question like what Pointy remembers, so "when was that meeting I noted?" works. Don't note passwords.
+- **Copy text from the screen**: "copy the text from this image", "copy the text on my screen", or circle something while holding the keys and say "copy the text from this". Pointy reads it with Windows' own text recognition (on your PC, about 0.2 s) and puts it on your clipboard, so you can copy out of pictures, videos, scanned PDFs, error dialogs and apps that won't let you select. Without a circle it reads the window under your mouse. Never from a private app.
 - **Clipboard history**: "what did I copy earlier" lists your last copies; "paste what I copied before this" or "paste number 3" pastes one where your cursor is. Kept in memory only (gone when Pointy quits), never sent to the model unless you ask about it, and it skips copies from password managers and your private apps.
 - **Focus timer**: "focus for 25 minutes", "start a pomodoro". Pointy tells you when the time is up. (Windows has no switch apps may use for Do Not Disturb, so turn that on yourself if you want it.)
 - **Instant answers**: "what time is it", "what's the date", "what's 15% of 2400", "12 times 7", "30 celsius in fahrenheit", "how many cm in 6 feet". Answered at once, without the model (small models get sums wrong).
@@ -181,6 +182,6 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard (and how loud), ho
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 126 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 127 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
 
 The demo video is made with code, in [Remotion](https://www.remotion.dev): it recreates Pointy's look rather than recording the screen.

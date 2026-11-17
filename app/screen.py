@@ -58,6 +58,18 @@ def grab_screen():
     return img, (mon["left"], mon["top"], img.width, img.height)
 
 
+def grab_region(area):
+    """A small part of the desktop (left, top, right, bottom, desktop px) as a PIL image + its (left, top).
+    The same private-app rule as a full screenshot."""
+    left, top, right, bottom = (round(v) for v in area)
+    app = private_app((left, top, right, bottom))
+    if app:
+        raise Private(f"{app.title()} is open there and it's on your private list.")
+    with mss.MSS() as s:
+        shot = s.grab({"left": left, "top": top, "width": max(1, right - left), "height": max(1, bottom - top)})
+    return Image.frombytes("RGB", shot.size, shot.rgb), (left, top)
+
+
 def mouse_monitor():
     """(left, top, width, height) of the monitor with the mouse, without taking a screenshot."""
     with mss.MSS() as s:

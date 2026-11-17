@@ -2401,6 +2401,34 @@ def test_pc_health_answers_and_force_close():
         desk.windows, win32.process_name, desk.frozen = real_w, real_name, real_hung
 
 
+def test_copy_text_off_the_screen():
+    from app import ocr
+    for q in ("copy the text from this image", "copy the text on my screen", "copy this text", "grab the text",
+              "extract the text from the pdf"):
+        assert ocr.WANTS.match(q), q
+    for q in ("copy the file", "copy that", "copy the link", "copy this to my clipboard"):
+        assert not ocr.WANTS.match(q), q
+    real = screen.grab_region, ocr.read_text, ocr.engine, win32.set_clipboard_text, brain.ask
+    grabbed, copied = [], []
+    screen.grab_region = lambda area: grabbed.append(area) or ("img", area[:2])
+    ocr.read_text = lambda img: "Error 0x80070005\nAccess is denied."
+    ocr.engine = lambda: object()
+    win32.set_clipboard_text = copied.append
+    brain.ask = lambda *a, **k: copied.append("asked the model")
+    try:
+        drain(); bus.cancel.clear()
+        conversation.answer("copy the text from this", region=(10, 20, 300, 200))  # circled: that area
+        assert grabbed == [(10, 20, 300, 200)] and copied == ["Error 0x80070005\nAccess is denied."]
+        said = [m[1]["say"] for m in drain() if m[0] == "answer"]
+        assert said == ['Copied 5 words to your clipboard: "Error 0x80070005 Access is denied."'], said
+        def private(area):
+            raise screen.Private("Bitwarden is open there and it's on your private list.")
+        screen.grab_region = private
+        assert ocr.copy((0, 0, 10, 10)).startswith("Bitwarden") and len(copied) == 1  # never read, never copied
+    finally:
+        screen.grab_region, ocr.read_text, ocr.engine, win32.set_clipboard_text, brain.ask = real
+
+
 if __name__ == "__main__":
     conversation.start_worker()
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]

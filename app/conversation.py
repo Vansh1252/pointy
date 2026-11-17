@@ -20,6 +20,7 @@ from . import learn
 from . import llm
 from . import memory
 from . import mouth
+from . import ocr
 from . import pagetext
 from . import prompts
 from . import reminders
@@ -326,6 +327,9 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
         return
     taught = plain and skills.taught(text)  # something they showed Pointy wins over a plain command of the same words
     got = direct.reply(text) if plain and not taught else None
+    if may_act and not extra and not taught and ocr.WANTS.match(direct.clean(text)):  # "copy the text from this image"
+        bus.ui.put(("state", "thinking"))
+        got = {"say": ocr.copy(region)}
     if got:  # the time, a sum, a note, a reminder or a routine: no need to ask the model
         log.info("answered %r directly, without the model", text)
         reminder = got.get("remind")
