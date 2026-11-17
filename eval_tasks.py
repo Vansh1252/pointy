@@ -57,6 +57,9 @@ CASES = [
     # reminders, watching, background work, memory
     ("remind me in 20 minutes to call Ravi", {"remind": r"^20 .*ravi"}),
     ("set a timer for 5 minutes", {"remind": r"^5 "}),
+    ("every weekday at 9 open my mail", {"remind": r"09:00 open my mail"}),
+    ("what's 15% of 2400", {"answer": "360", "not": NO_DOING}),
+    ("what time is it", {"answer": r"\d\d:\d\d", "not": NO_DOING}),
     ("tell me when the download finishes", {"watch": "download"}),
     ("research the best local vision models and write me a report", {"task": "vision"}),
     ("remember that I work at Webvoltz", {"remember": "webvoltz"}),
@@ -116,6 +119,8 @@ def record_instead_of_doing(did):
     conversation.make = lambda what, intro, page=None: did.update(make=what)
     conversation.watch = lambda until: did.update(watch=until)
     conversation.reminders_and_clipboard = reminded
+    conversation.reminders.add = lambda text, due, **more: did.update(  # one set without the model
+        remind=f"{round((due - time.time()) / 60)} {more.get('at', '')} {more.get('do', text)}")
     teach.run = lambda text, reply, geom, say: did.update(teach=reply["say"])
     web.search_context = searched
     memory.remember = lambda add, forget=(): (did.update(remember=" | ".join(add)) if add else None, ([], []))[1]

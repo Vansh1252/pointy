@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 120 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 122 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -34,7 +34,8 @@ Each module has one job. The groups below follow the path a question takes.
 | `bus.py` | What the threads share: the `ui` queue, the `jobs` and `task_jobs` queues, the conversation `history`, and the `cancel` / `paused` events. |
 | `win32.py` | Every direct Windows API call: DPI awareness, the clipboard, process names, the cursor and fullscreen detection. `OWN_PIDS` says which windows are Pointy's own (Electron's process id arrives in `POINTY_UI_PID`). |
 | `memory.py` | Lasting facts about the user, stored in `memory.json` and added to every request. |
-| `direct.py` | Plain commands done without the model: open a site or app, search a site, play, press keys, scroll, message a person, change a Windows setting (`settings.py`), find a file (`files.py`). `direct.act(question)` gives the action, or None when the model has to look or think. |
+| `direct.py` | Plain commands done without the model: open a site or app, search a site, play, press keys, scroll, message a person, change a Windows setting (`settings.py`), find a file (`files.py`). `direct.act(question)` gives the action, or None when the model has to look or think. `direct.reply(question)` comes first: what to say for the time, a sum or a unit conversion (`instant.py`), or a reminder, timer or routine to set (`reminders.parse`). |
+| `instant.py` | Instant answers: the time, the date, sums in words or symbols (evaluated through Python's `ast` with only numbers and + - * / and powers, never `eval`) and unit conversions (length, weight, volume, temperature). None for anything else, so "what is PyTorch" still goes to the model. |
 | `settings.py` | Windows settings by name. `parse` turns the words into a short command ("volume 30", "bluetooth on", "page display"); `apply` does it and returns what to say. Volume and mute go through the Windows audio API, dark mode through the registry, Bluetooth and Wi-Fi through Windows' own radio switch (a PowerShell call), brightness through WMI (laptop screens only), and pages through `ms-settings:` links. The `setting` action exists only for `direct.py`: the model can't ask for it. |
 | `files.py` | Find my files. `parse` reads the name words, kind, folder and date from the sentence; `search` walks the user's own folders (found through Windows, so OneDrive-moved ones work) and returns matches newest first; `apply` opens the file, shows it in File Explorer, or opens the folder. Programs and scripts (`RUNS`) are never matched or opened. When nothing matches, the question goes to the model as usual. The `file` action also exists only for `direct.py`. |
 | `learn.py` | Show me once: watches the user do a task ("watch me open my mail") and saves it as a taught skill. `Watcher` turns clicks and keys into steps: a click becomes the named control under it (`uia.controls_at`), typing becomes one `type` step for the field clicked, a key combo becomes a `key` step, and the app in front changing becomes an `open` step (clicks on the taskbar and typing in Start are dropped: only the app they bring up counts). Password boxes are never recorded. |
@@ -234,7 +235,7 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 
 **Explain, reminders and the clipboard**
 - Ctrl + Shift + Space is caught in `hotkeys.key_filter` (the Space never reaches your app). Once Ctrl and Shift are let go, `pagetext.read_selection` copies the selection (Ctrl + Shift + C in terminals) and puts your clipboard back, and the text goes to the model with `prompts.SELECTION_NOTE`.
-- `reminders.py` keeps reminders in `reminders.json` and a thread announces them when due. The model gets the current time with each question (for "at 6 pm") and the list of pending reminders (to cancel one).
+- `reminders.py` keeps reminders in `reminders.json` and a thread announces them when due (`announce`). Plain ones are set without the model: `reminders.parse` reads "in 20 minutes", "at 6" (the next 6 o'clock; 1-6 with no am/pm is the afternoon), "tomorrow at 9", "on Friday", "every weekday at 9" and timers. One that repeats keeps a `repeat` ("day", "weekday" or a weekday number) and `at`, and `due_now` moves it to its next time instead of dropping it. A routine has a `do` command: when it's due, `announce` puts `("routine", command)` on `bus.jobs`, and the worker answers it like a question the user just asked (so it can be a plain command, a saved or taught skill, or a job for the model). A routine more than 2 minutes late (Pointy was off) is announced but not run. A routine needs a command verb and a real time ("search for flights tomorrow" is a search, not a routine). The model still sets reminders it understands better: it gets the current time with each question and the list of pending ones (to cancel one).
 - The clipboard goes along only when the question mentions copying, the clipboard or pasting; the model's `clipboard` text is put back on it.
 - `replies.only_what_was_asked` drops a watch, task, reminder or clipboard text the question didn't ask for, because small models fill in fields nobody asked for.
 

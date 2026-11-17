@@ -5,7 +5,7 @@ doesn't). Anything not exactly one of these shapes goes to the model as before."
 import re
 import urllib.parse
 
-from . import chat, files, hands, replies, settings, win32
+from . import chat, files, hands, instant, reminders, replies, settings, win32
 
 LEAD = re.compile(r"^(?:(?:hey |ok |okay )?pointy[,.!]?\s*|bro[,.!]?\s*|please\s+|(?:can|could|will|would) you\s+|"
                   r"just\s+|now\s+)+", re.I)
@@ -49,11 +49,28 @@ def _act(action, text="", say="", label=""):
     return {"action": action, "box": None, "text": text, "label": label, "say": say, "direct": True}
 
 
-def act(question):
-    """The action for a plain command, or None when the model should work it out."""
+def clean(question):
+    """The command without "hey pointy", "bro", "please", "for me" and the like."""
     q = question.strip().strip(" .!?")
     for _ in range(3):
         q = TRAIL.sub("", LEAD.sub("", q)).strip(" .!?,")
+    return q
+
+
+def reply(question):
+    """A question answered without the model: (what to say, a reminder to set or None), or None. The time, a sum,
+    a unit conversion; "remind me in 20 minutes to call Ravi", "every weekday at 9 open my mail"."""
+    q = clean(question)
+    said = instant.answer(q)
+    if said:
+        return said, None
+    got = reminders.parse(q)
+    return (got["say"], got) if got else None
+
+
+def act(question):
+    """The action for a plain command, or None when the model should work it out."""
+    q = clean(question)
     if not q or "\n" in q or len(q) > 120:
         return None
     m = SCROLL.match(q)

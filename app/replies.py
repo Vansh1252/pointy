@@ -65,6 +65,13 @@ def repair_json(raw):
         return None
 
 
+def plain(say, details=""):
+    """An answer that only says something."""
+    return {"say": say, "details": details, "steps": [], "act": parse_act(None), "remember": [], "forget": [],
+            "search": "", "sketch": None, "task": "", "draw": [], "watch": "", "remind": None, "cancel_reminders": [],
+            "clipboard": "", "translate": [], "make": ""}
+
+
 def parse_reply(raw):
     """Normalise whatever the model sent into {"say": str, "steps": [{say, mark, label, box}]}.
     Small local models sometimes wrap JSON in prose/```, or get cut off; never show raw JSON to the user."""
@@ -77,10 +84,7 @@ def parse_reply(raw):
                 text = json.loads(f'"{m.group(1)}"') if m else BROKEN
             except ValueError:  # a stray backslash ("C:\Users") in the half-written answer
                 text = BROKEN
-        return {"say": text[:400] or "I didn't get an answer. Try asking again.",
-                "details": text if len(text) > 400 else "", "steps": [], "act": parse_act(None),
-                "remember": [], "forget": [], "search": "", "sketch": None, "task": "", "draw": [], "watch": "",
-                "remind": None, "cancel_reminders": [], "clipboard": "", "translate": [], "make": ""}
+        return plain(text[:400] or "I didn't get an answer. Try asking again.", text if len(text) > 400 else "")
     steps = []
     raw_steps = r.get("steps") if isinstance(r.get("steps"), list) else []
     if not raw_steps and r.get("point_x") is not None:  # older single-point format

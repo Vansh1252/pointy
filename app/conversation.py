@@ -323,6 +323,16 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
         learn.record(showing)
         return
     taught = plain and skills.taught(text)  # something they showed Pointy wins over a plain command of the same words
+    got = direct.reply(text) if plain and not taught else None
+    if got:  # the time, a sum, a reminder or a routine: no need to ask the model
+        said, reminder = got
+        log.info("answered %r directly, without the model", text)
+        if reminder:
+            reminders.add(reminder["text"], reminder["due"], **{k: reminder[k] for k in ("repeat", "at", "do") if k in reminder})
+            bus.ui.put(("reminders", None))
+        bus.remember_turn({"role": "user", "content": text}, {"role": "assistant", "content": said})
+        present(replies.plain(said), None)
+        return
     now = direct.act(text) if plain and not taught else None
     if now:  # a plain command: no need to ask the model
         log.info("doing %r directly, without the model: %s", text, replies.describe(now))

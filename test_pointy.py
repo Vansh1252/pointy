@@ -23,6 +23,8 @@ brain.verify = lambda task, done: (True, "")  # after a task, the screen shows i
 from app import direct
 DIRECT = direct.act
 direct.act = lambda question: None  # tests of the model's path; the plain-command shortcut has its own test
+REPLY = direct.reply
+direct.reply = lambda question: None
 from app import history
 history.FILE = Path(tempfile.mkdtemp()) / "history.jsonl"  # never touch the real chat log
 config.cfg.update(fast=False, setup_done=True, speech=True)
@@ -2211,6 +2213,76 @@ def test_files_are_found_by_name_kind_and_date():
     finally:
         files.search = real
     assert replies.describe(DIRECT("open downloads")) == "Open downloads"
+
+def test_reminders_and_routines_in_plain_words():
+    import datetime as dt
+    from app import reminders
+    now = dt.datetime(2026, 11, 17, 14, 0)  # a Tuesday afternoon
+    def when(q):
+        got = reminders.parse(q, now)
+        return got and (got["text"], dt.datetime.fromtimestamp(got["due"]).strftime("%a %H:%M"), got.get("do"), got.get("repeat"))
+    assert when("remind me in 20 minutes to call Ravi") == ("Call Ravi", "Tue 14:20", None, None)
+    assert when("remind me to call Ravi in 20 minutes") == ("Call Ravi", "Tue 14:20", None, None)
+    assert when("set a timer for 5 minutes") == ("Timer done (5 minutes)", "Tue 14:05", None, None)
+    assert when("remind me at 6 to leave")[1] == "Tue 18:00"  # no am/pm: the next 6 o'clock
+    assert when("remind me at 11 am to eat")[1] == "Wed 11:00"  # passed today: tomorrow
+    assert when("remind me tomorrow to call the bank")[1] == "Wed 09:00"
+    assert when("remind me tonight at 9 to lock up")[1] == "Tue 21:00"
+    assert when("remind me on friday at 5 to pay rent") == ("Pay rent", "Fri 17:00", None, None)
+    assert when("every weekday at 9am open my mail") == ("Open my mail", "Wed 09:00", "open my mail", "weekday")
+    assert when("open youtube every monday at 10") == ("Open youtube", "Mon 10:00", "open youtube", 0)
+    assert when("turn on dark mode at 7 pm") == ("Turn on dark mode", "Tue 19:00", "turn on dark mode", None)
+    for q in ("search for flights tomorrow", "open the pdf from monday", "remind me to call Ravi", "every day open my mail",
+              "at 5 pm I have a meeting", "open downloads", "what's the weather today"):
+        assert reminders.parse(q, now) is None, q
+    old, jobs = reminders.FILE, bus.jobs
+    real = brain.ask, mouth.speak
+    with tempfile.TemporaryDirectory() as d:
+        reminders.FILE = Path(d) / "reminders.json"
+        bus.jobs, said = queue.Queue(), []
+        brain.ask = lambda *a, **k: said.append("asked the model")
+        mouth.speak = lambda text, *a, **k: said.append(text)
+        direct.reply = REPLY
+        try:
+            drain(); bus.cancel.clear()
+            conversation.answer("bro every weekday at 9 open my mail please")
+            conversation.answer("remind me in 20 minutes to call Ravi")
+            items = reminders.load()
+            assert [(r["text"], r.get("do"), r.get("repeat"), r.get("at")) for r in items] == [
+                ("Open my mail", "open my mail", "weekday", "09:00"), ("Call Ravi", None, None, None)]
+            assert "asked the model" not in said and "every weekday 09:00: Open my mail" in reminders.prompt_note()
+            answers = [m[1]["say"] for m in drain() if m[0] == "answer"]
+            assert answers == ["OK. Every weekday at 09:00, I'll open my mail.", "OK. In 20 minutes, I'll remind you to call Ravi."]
+            due = time.time() - 1  # the routine comes due: it's asked as if said now, and stays for next time
+            reminders._save([dict(items[0], due=due)])
+            for r in reminders.due_now():
+                reminders.announce(r)
+            assert bus.jobs.get_nowait() == ("routine", "open my mail") and said[-1] == "Routine: Open my mail"
+            assert reminders.load()[0]["due"] > time.time() and reminders.load()[0]["repeat"] == "weekday"
+            reminders.announce(dict(items[0], due=time.time() - 3 * 3600))  # missed while Pointy was off: not run late
+            assert bus.jobs.empty() and "didn't run it" in said[-1]
+        finally:
+            reminders.FILE, bus.jobs = old, jobs
+            brain.ask, mouth.speak = real
+            direct.reply = lambda question: None
+
+
+def test_instant_answers_without_the_model():
+    import datetime as dt
+    from app import instant
+    now = dt.datetime(2026, 11, 17, 14, 5)
+    for q, a in (("what time is it", "It's 14:05."), ("what's the date today", "It's Tuesday, 17 November 2026."),
+                 ("what's 15% of 2400", "15% of 2400 is 360."), ("what is 12 times 7", "12 times 7 is 84."),
+                 ("12*7", "12*7 is 84."), ("what is 1,250 plus 300", "1,250 plus 300 is 1,550."),
+                 ("what is the square root of 144", "The square root of 144 is 12."),
+                 ("convert 30 celsius to fahrenheit", "30 degrees Celsius is 86 degrees Fahrenheit."),
+                 ("how many cm in 6 feet", "6 feet is 182.88 cm."), ("what is 10 km in miles", "10 km is 6.2137 miles.")):
+        assert instant.answer(q, now) == a, (q, instant.answer(q, now))
+    for q in ("what is 2026", "what is pytorch", "what is 5 km in kg", "1/0", "what is 10**10000", "what is the time in tokyo",
+              "open youtube"):
+        assert instant.answer(q, now) is None, q
+    assert REPLY("hey pointy what's 9 x 8") == ("9 x 8 is 72.", None)
+
 
 if __name__ == "__main__":
     conversation.start_worker()

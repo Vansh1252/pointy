@@ -149,7 +149,7 @@ def expire_links(group):
 
 def memory_lists():
     send("memory", {
-        "reminders": [{"id": r["id"], "when": reminders.clock(r["due"]), "text": r["text"]}
+        "reminders": [{"id": r["id"], "when": reminders.label(r), "text": r["text"]}
                       for r in sorted(reminders.load(), key=lambda r: r["due"])],
         "memories": [{"id": m["id"], "text": m["text"]} for m in reversed(memory.load_memories())]})
 
@@ -289,6 +289,8 @@ def handle(kind, data):
             chat("pointy", ending + (f" ({len(done)} step{'s' if len(done) != 1 else ''} done)" if done else ""))
         else:
             send("finish", None)
+    elif kind == "reminders":  # one was set or changed: the Memory & reminders tab shows it
+        memory_lists()
     elif kind == "memory":
         added, removed = data
         memory_lists()

@@ -103,7 +103,9 @@ You can change the ask key in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 or
 - **Open sites and apps, and search them**: "open YouTube", "I need the calculator", "search YouTube for lofi music", "google best laptops". One step, no clicking around.
 - **Dictate anywhere**: hold **Ctrl + Alt**, speak, and let go: what you said is typed into the app you're in. Your clipboard is put back afterwards.
 - **Background tasks**: "research the best local vision models and write me a report", "make a spreadsheet comparing these laptops". A worker searches, reads, and saves `.md` reports or `.csv` spreadsheets into `Documents\Pointy\Tasks\` while you keep working, with a **Stop task** link in the chat. It can only search, read web pages and write in its own folder.
-- **Reminders and timers**: "remind me in 20 minutes to call Ravi", "set a timer for 5 minutes", "remind me at 6 pm to leave". Spoken when due, even after a restart.
+- **Reminders and timers**: "remind me in 20 minutes to call Ravi", "set a timer for 5 minutes", "remind me tomorrow at 9 to send the report", "remind me to drink water every day at 11". Set at once, without the model, and spoken when due, even after a restart.
+- **Routines on a schedule**: "every weekday at 9 open my mail", "every morning play some lofi", "turn on dark mode at 7 pm", "open YouTube every Monday at 10". When it's time, Pointy says "Routine: ..." and does it, exactly as if you'd asked then, so a task you showed it ("watch me open my mail") works as a routine too. A routine missed while Pointy was off isn't run late: it tells you instead. Routines are listed and cancelled in the **Memory & reminders** tab.
+- **Instant answers**: "what time is it", "what's the date", "what's 15% of 2400", "12 times 7", "30 celsius in fahrenheit", "how many cm in 6 feet". Answered at once, without the model (small models get sums wrong).
 - **Watch mode**: "tell me when the download finishes". Pointy looks every few seconds (asking the model only when the screen has changed) and speaks up when it happens. "Stop watching" stops it.
 
 ### Make it yours
@@ -171,6 +173,6 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard (and how loud), ho
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 120 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 122 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
 
 The demo video is made with code, in [Remotion](https://www.remotion.dev): it recreates Pointy's look rather than recording the screen.
