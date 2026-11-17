@@ -9,6 +9,7 @@ from . import llm
 from . import memory
 from . import pagetext
 from . import prompts
+from . import notes
 from . import reminders
 from . import replies
 from . import screen
@@ -54,7 +55,7 @@ def prewarm(force=False):
 def system_prompt():
     """The instructions, the user's remembered facts, and what Pointy is watching for (if anything)."""
     until = bus.watching["until"]
-    return (prompts.SYSTEM + memory.memory_prompt() + reminders.prompt_note()
+    return (prompts.SYSTEM + memory.memory_prompt() + reminders.prompt_note() + notes.prompt_note()
             + (prompts.WATCHING_NOTE.format(until=until) if until else "")
             + (prompts.EASY_NOTE if cfg["easy"] else ""))
 

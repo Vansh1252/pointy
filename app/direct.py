@@ -5,7 +5,7 @@ doesn't). Anything not exactly one of these shapes goes to the model as before."
 import re
 import urllib.parse
 
-from . import chat, files, hands, instant, reminders, replies, settings, win32
+from . import chat, clips, desk, files, hands, instant, notes, reminders, replies, settings, win32
 
 LEAD = re.compile(r"^(?:(?:hey |ok |okay )?pointy[,.!]?\s*|bro[,.!]?\s*|please\s+|(?:can|could|will|would) you\s+|"
                   r"just\s+|now\s+)+", re.I)
@@ -58,14 +58,21 @@ def clean(question):
 
 
 def reply(question):
-    """A question answered without the model: (what to say, a reminder to set or None), or None. The time, a sum,
-    a unit conversion; "remind me in 20 minutes to call Ravi", "every weekday at 9 open my mail"."""
+    """A question answered without the model: {"say", "details", "remind" (a reminder to set), "lists" (notes
+    changed)}, or None. The time, a sum, a unit conversion, notes, the clipboard history; "remind me in 20 minutes to
+    call Ravi", "every weekday at 9 open my mail", "focus for 25 minutes"."""
     q = clean(question)
     said = instant.answer(q)
     if said:
-        return said, None
+        return {"say": said}
+    got = notes.reply(q)
+    if got:
+        return {"say": got[0], "details": got[1], "lists": True}
+    got = clips.reply(q)
+    if got:
+        return {"say": got[0], "details": got[1]}
     got = reminders.parse(q)
-    return (got["say"], got) if got else None
+    return {"say": got["say"], "remind": got} if got else None
 
 
 def act(question):
@@ -79,6 +86,12 @@ def act(question):
     setting = settings.parse(q)  # "volume to 30", "dark mode", "turn on bluetooth"
     if setting:
         return _act("setting", setting)
+    got = desk.parse(q)  # "pause", "next song", "new tab", "put chrome on the left and vs code on the right"
+    if got:
+        return _act(got[0], got[1], say=got[2])
+    pasted = clips.wanted(q)  # "paste what I copied before this", "paste number 3"
+    if pasted:
+        return _act("paste", pasted)
     m = PRESS.match(q)
     if m:
         keys = re.sub(r"\s*(?:\+|\bplus\b|\s)\s*", "+", m.group("keys").strip().lower())

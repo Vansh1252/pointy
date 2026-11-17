@@ -158,6 +158,8 @@ REMIND = re.compile(r"^(?:remind me|set an? reminder|reminder)(?: (?:to|about|th
 DOES = re.compile(r"^(?:open|launch|start|play|search|google|show me|message|send|text|turn|switch|mute|unmute|lock|"
                   r"check|read|summari[sz]e|tell me|give me|go to|take me to|volume|find|put on)\b", re.I)
 EVERY = {"morning": "9:00", "evening": "18:00", "night": "21:00"}  # "every morning", with no time said
+FOCUS = re.compile(rf"^(?:(?:start|begin) )?(?:a )?(?:focus(?: mode| session| time)?|pomodoro|i (?:need|want) to focus)"
+                   rf"(?: (?:for|of) (?P<dur>{DUR}))?$", re.I)
 
 
 def minutes_in(text):
@@ -237,6 +239,13 @@ def parse(q, now=None):
             return None
         return {"text": what[:1].upper() + what[1:] if what else f"{kind.title()} done ({human(minutes)})",
                 "say": f"{kind.title()} set for {human(minutes)}.", "due": now.timestamp() + minutes * 60}
+    m = FOCUS.match(q)
+    if m:  # a focus timer: "focus for 25 minutes", "start a pomodoro"
+        minutes = minutes_in(m.group("dur")) if m.group("dur") else 25
+        if not 0 < minutes <= 4 * 60:
+            return None
+        return {"text": "Focus time is over. Take a short break.", "due": now.timestamp() + minutes * 60,
+                "say": f"Focus time: {human(minutes)}. I'll tell you when it's over."}
     r = REMIND.match(q)
     if r:  # "remind me at 6 pm to leave", "remind me to call Ravi in 20 minutes"
         w, text = _when(r.group("text"))

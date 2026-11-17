@@ -105,6 +105,11 @@ You can change the ask key in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 or
 - **Background tasks**: "research the best local vision models and write me a report", "make a spreadsheet comparing these laptops". A worker searches, reads, and saves `.md` reports or `.csv` spreadsheets into `Documents\Pointy\Tasks\` while you keep working, with a **Stop task** link in the chat. It can only search, read web pages and write in its own folder.
 - **Reminders and timers**: "remind me in 20 minutes to call Ravi", "set a timer for 5 minutes", "remind me tomorrow at 9 to send the report", "remind me to drink water every day at 11". Set at once, without the model, and spoken when due, even after a restart.
 - **Routines on a schedule**: "every weekday at 9 open my mail", "every morning play some lofi", "turn on dark mode at 7 pm", "open YouTube every Monday at 10". When it's time, Pointy says "Routine: ..." and does it, exactly as if you'd asked then, so a task you showed it ("watch me open my mail") works as a routine too. A routine missed while Pointy was off isn't run late: it tells you instead. Routines are listed and cancelled in the **Memory & reminders** tab.
+- **Media keys**: "pause", "resume", "next song", "skip", "previous track". Works with Spotify, YouTube, any player that answers the keyboard's media keys.
+- **Windows and tabs**: "put Chrome on the left and VS Code on the right", "show Chrome and Notepad side by side", "snap this to the left", "switch to WhatsApp", "minimise everything", "maximise Chrome", "close Notepad", "new tab", "close this tab", "reopen the closed tab". Windows are found by their app or title; "this" is the window in front. Closing asks the app to close, so it can still ask you to save.
+- **Quick notes**: "note: buy milk", "take a note that the meeting is at 4", "read my notes", "clear my notes". Kept on this PC, listed (with Delete) in the **Memory & reminders** tab, and sent to your model with each question like what Pointy remembers, so "when was that meeting I noted?" works. Don't note passwords.
+- **Clipboard history**: "what did I copy earlier" lists your last copies; "paste what I copied before this" or "paste number 3" pastes one where your cursor is. Kept in memory only (gone when Pointy quits), never sent to the model unless you ask about it, and it skips copies from password managers and your private apps.
+- **Focus timer**: "focus for 25 minutes", "start a pomodoro". Pointy tells you when the time is up. (Windows has no switch apps may use for Do Not Disturb, so turn that on yourself if you want it.)
 - **Instant answers**: "what time is it", "what's the date", "what's 15% of 2400", "12 times 7", "30 celsius in fahrenheit", "how many cm in 6 feet". Answered at once, without the model (small models get sums wrong).
 - **Watch mode**: "tell me when the download finishes". Pointy looks every few seconds (asking the model only when the screen has changed) and speaks up when it happens. "Stop watching" stops it.
 
@@ -173,6 +178,6 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard (and how loud), ho
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 122 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 124 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
 
 The demo video is made with code, in [Remotion](https://www.remotion.dev): it recreates Pointy's look rather than recording the screen.

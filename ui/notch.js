@@ -299,6 +299,7 @@ function rows(box, items, empty, action, cmd) {
 }
 function showMemory(d) {
   rows($('#reminders'), d.reminders, 'None set. Say "remind me in 20 minutes to…" or "set a timer for 5 minutes".', 'Cancel', 'cancel_reminder');
+  rows($('#notes'), d.notes || [], 'No notes. Say "note: buy milk" or "take a note that…".', 'Delete', 'delete_note');
   rows($('#memories'), d.memories, 'Nothing yet. Tell Pointy about yourself, or say "remember that…".', 'Forget', 'forget');
 }
 $('#forget-all').addEventListener('click', () => P.send({ cmd: 'forget_all' }));

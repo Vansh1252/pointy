@@ -29,6 +29,8 @@ from . import marks
 from . import memory
 from . import mouth
 from . import pagetext
+from . import clips
+from . import notes
 from . import reminders
 from . import replies
 from . import sketches
@@ -151,7 +153,8 @@ def memory_lists():
     send("memory", {
         "reminders": [{"id": r["id"], "when": reminders.label(r), "text": r["text"]}
                       for r in sorted(reminders.load(), key=lambda r: r["due"])],
-        "memories": [{"id": m["id"], "text": m["text"]} for m in reversed(memory.load_memories())]})
+        "memories": [{"id": m["id"], "text": m["text"]} for m in reversed(memory.load_memories())],
+        "notes": [{"id": n["id"], "when": n["when"], "text": n["text"]} for n in reversed(notes.load())]})
 
 
 # ---------- events from the worker threads -> the UI ----------
@@ -477,6 +480,9 @@ def command(msg):
     elif c == "forget_all":
         memory.forget_all()
         memory_lists()
+    elif c == "delete_note":
+        notes.remove([msg["id"]])
+        memory_lists()
     elif c == "cancel_reminder":
         reminders.cancel([msg["id"]])
         memory_lists()
@@ -594,7 +600,7 @@ def main():
                                  win32_event_filter=lambda msg, data: hotkeys.key_filter(listener, msg, data))
     listener.start()
     conversation.start_worker()
-    for target, name in ((reminders.loop, "reminders"), (hotkeys.wake_word, "wake-word"), (watch_mic, "mic")):
+    for target, name in ((reminders.loop, "reminders"), (clips.watch, "clipboard"), (hotkeys.wake_word, "wake-word"), (watch_mic, "mic")):
         threading.Thread(target=target, daemon=True, name=name).start()
     brain.prewarm(force=True)
     if cfg["setup_done"]:  # otherwise the first-start window asks first, and finish_setup() carries on

@@ -93,11 +93,11 @@ def needs_enter(act, first):
     Opening what the user just asked for ("open YouTube") goes straight ahead. Anything the model chose later,
     from what's on the screen (which a web page can try to steer), waits for Enter when it could do harm, even in
     auto mode: opening something, or typing and pressing keys in a terminal."""
-    if act["action"] in ("play", "setting", "file"):  # a YouTube video, or the setting or file the user just named
+    if act["action"] in ("play", "setting", "file", "window"):  # a YouTube video, or the setting, file or window just named
         return None
     if act["action"] == "open":
         return None if first or act.get("from_skill") else True  # a saved step is one the user did or approved
-    if act["action"] in ("type", "key") and win32.process_name(win32.user32.GetForegroundWindow()) in pagetext.TERMINALS:
+    if act["action"] in ("type", "key", "paste") and win32.process_name(win32.user32.GetForegroundWindow()) in pagetext.TERMINALS:
         return True
     return bool(cfg["confirm_actions"])
 
@@ -324,14 +324,16 @@ def answer(text, region=None, extra="", read_page=True, may_act=True):
         return
     taught = plain and skills.taught(text)  # something they showed Pointy wins over a plain command of the same words
     got = direct.reply(text) if plain and not taught else None
-    if got:  # the time, a sum, a reminder or a routine: no need to ask the model
-        said, reminder = got
+    if got:  # the time, a sum, a note, a reminder or a routine: no need to ask the model
         log.info("answered %r directly, without the model", text)
+        reminder = got.get("remind")
         if reminder:
             reminders.add(reminder["text"], reminder["due"], **{k: reminder[k] for k in ("repeat", "at", "do") if k in reminder})
-            bus.ui.put(("reminders", None))
-        bus.remember_turn({"role": "user", "content": text}, {"role": "assistant", "content": said})
-        present(replies.plain(said), None)
+        if reminder or got.get("lists"):
+            bus.ui.put(("reminders", None))  # the Memory & reminders tab shows it
+        reply = replies.plain(got["say"], got.get("details", ""))
+        bus.remember_turn({"role": "user", "content": text}, {"role": "assistant", "content": replies.answer_text(reply)})
+        present(reply, None)
         return
     now = direct.act(text) if plain and not taught else None
     if now:  # a plain command: no need to ask the model

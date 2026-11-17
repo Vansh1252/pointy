@@ -2281,7 +2281,66 @@ def test_instant_answers_without_the_model():
     for q in ("what is 2026", "what is pytorch", "what is 5 km in kg", "1/0", "what is 10**10000", "what is the time in tokyo",
               "open youtube"):
         assert instant.answer(q, now) is None, q
-    assert REPLY("hey pointy what's 9 x 8") == ("9 x 8 is 72.", None)
+    assert REPLY("hey pointy what's 9 x 8") == {"say": "9 x 8 is 72."}
+
+
+def test_media_windows_and_tabs_by_name():
+    from app import desk
+    fake = [(11, "notes.txt - Notepad", "notepad"), (22, "(1) WhatsApp - Google Chrome", "chrome"),
+            (33, "app.py - pointy - Visual Studio Code", "code")]
+    real = desk.windows
+    desk.windows = lambda: fake
+    try:
+        for q, want in (("pause", ("key", "playpause", "")), ("pause the music", ("key", "playpause", "")),
+                        ("next song", ("key", "nexttrack", "")), ("skip this song", ("key", "nexttrack", "")),
+                        ("previous track", ("key", "prevtrack", "")), ("new tab", ("key", "ctrl+t", "")),
+                        ("close this tab", ("key", "ctrl+w", "")), ("reopen the closed tab", ("key", "ctrl+shift+t", "")),
+                        ("minimise everything", ("key", "win+d", "")),
+                        ("put chrome on the left and vs code on the right", ("window", "split 22 33", "")),
+                        ("put vs code on the right and chrome on the left", ("window", "split 22 33", "")),
+                        ("show chrome and notepad side by side", ("window", "split 22 11", "")),
+                        ("snap this to the left", ("window", "left 11", "")), ("switch to whatsapp", ("window", "front 22", "")),
+                        ("minimize the window", ("window", "min 11", "")), ("maximise chrome", ("window", "max 22", "")),
+                        ("close notepad", ("window", "close 11", ""))):
+            assert desk.parse(q) == want, (q, desk.parse(q))
+        for q in ("close the door", "switch to dark mode", "play lofi", "put the milk on the left", "pause for a second and explain"):
+            assert desk.parse(q) is None, q
+        assert DIRECT("bro pause the music")["text"] == "playpause" and hands.parse_keys("playpause")
+    finally:
+        desk.windows = real
+
+
+def test_notes_and_the_clipboard_history():
+    from app import clips, notes
+    old = notes.FILE
+    with tempfile.TemporaryDirectory() as d:
+        notes.FILE = Path(d) / "notes.json"
+        try:
+            assert REPLY("note: buy milk")["say"] == "Noted." and REPLY("take a note that the meeting is at 4")["lists"]
+            assert [n["text"] for n in notes.load()] == ["Buy milk", "The meeting is at 4"]
+            assert REPLY("read my notes")["say"] == "Buy milk. The meeting is at 4."
+            assert "The meeting is at 4" in notes.prompt_note()  # so "when is that meeting I noted?" works
+            for q in ("note", "notepad", "open notes", "note how this works"):
+                assert notes.reply(q) is None, q
+            notes.remove([1])
+            assert [n["text"] for n in notes.load()] == ["The meeting is at 4"]
+            assert REPLY("clear my notes")["say"] == "Deleted your note." and notes.load() == []
+        finally:
+            notes.FILE = old
+    clips.history.clear()
+    for t in ("first", "second", "third", "second"):  # Pointy putting "second" back after a paste doesn't move it
+        clips.keep(t)
+    assert list(clips.history) == ["third", "second", "first"]
+    assert clips.wanted("paste what I copied before this") == "second" and clips.wanted("paste number 3") == "first"
+    assert clips.wanted("paste number 9") is None and clips.wanted("paste") is None
+    assert REPLY("what did I copy earlier")["details"].split(chr(10)) == ["1. third", "2. second", "3. first"]
+    act = DIRECT("paste the second one")
+    assert act["action"] == "paste" and act["text"] == "second"
+    clips.history.clear()
+    from app import reminders
+    focus = reminders.parse("focus for 25 minutes")
+    assert focus["text"].startswith("Focus time is over") and 1490 < focus["due"] - time.time() <= 1500
+    assert reminders.parse("focus on the text box") is None
 
 
 if __name__ == "__main__":

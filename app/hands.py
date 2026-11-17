@@ -15,6 +15,8 @@ KEY_NAMES = {"enter": keyboard.Key.enter, "return": keyboard.Key.enter, "tab": k
              "up": keyboard.Key.up, "down": keyboard.Key.down, "left": keyboard.Key.left, "right": keyboard.Key.right, "home": keyboard.Key.home, "end": keyboard.Key.end,
              "pageup": keyboard.Key.page_up, "pagedown": keyboard.Key.page_down, "ctrl": keyboard.Key.ctrl, "control": keyboard.Key.ctrl,
              "shift": keyboard.Key.shift, "alt": keyboard.Key.alt, "win": keyboard.Key.cmd, "windows": keyboard.Key.cmd,
+             "playpause": keyboard.Key.media_play_pause, "nexttrack": keyboard.Key.media_next,
+             "prevtrack": keyboard.Key.media_previous,
              **{f"f{i}": getattr(keyboard.Key, f"f{i}") for i in range(1, 13)}}
 
 
@@ -67,6 +69,14 @@ def perform(act, rect):
     elif a == "file":
         from . import files
         files.apply(act["text"])
+    elif a == "window":
+        from . import desk
+        return desk.apply(act["text"])
+    elif a == "paste":  # something from the clipboard history
+        from . import uia
+        if uia.focused_is_password():
+            raise RuntimeError("That's a password box, so I won't paste in it. Please type it yourself.")
+        type_text(act["text"])
 
 
 def play(what):
