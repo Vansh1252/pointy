@@ -3,9 +3,11 @@
   audio and played as soon as it's ready, so speech starts after the first sentence.
 - Windows voices (System.Speech): one PowerShell engine kept running, so the voice starts at once.
 The voice id says which engine: "natural:en_US-lessac-medium" or a Windows voice name like "Microsoft Zira Desktop"."""
+import collections
 import json
 import logging
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -282,7 +284,17 @@ def stop_speaking():
     speaker.stop()
 
 
+said = collections.deque(maxlen=20)  # (when, line): what Pointy said lately, to tell its own echo from the user
+
+
+def recent_words(seconds=30.0):
+    """The words Pointy has said in the last half minute."""
+    now = time.monotonic()
+    return {w for t, line in list(said) if now - t < seconds for w in re.findall(r"[a-z']+", line.lower())}
+
+
 def speak(text, voice=None, rate=None):
+    said.append((time.monotonic(), text))
     if voice is None:  # before the first-start setup is answered, Windows' own voice: a natural one is a download
         voice = cfg["voice"] if cfg["setup_done"] or not is_natural(cfg["voice"]) else ""
     if rate is None:  # Easy mode talks a little slower than the chosen speed

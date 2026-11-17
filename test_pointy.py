@@ -1376,6 +1376,25 @@ def test_wake_word_only_reacts_to_its_name_after_speech():
                        ("so I told him that Pointy is cool", False)):  # a mention in passing isn't a call
         assert (check(text, speech)[0] is not None) == woke, text
 
+def test_talking_over_an_answer_interrupts_it_but_pointys_own_echo_doesnt():
+    speech = [(np.full((1600, 1), 0.05, np.float32), True)] * 15
+    mouth.said.clear()
+    mouth.said.append((time.monotonic(), "To save the file, click the File menu at the top left, then choose Save As."))
+    own = mouth.recent_words()
+    def check(text, recent=speech, quiet_for=0.1):
+        ears.mic.recent.clear(); ears.mic.recent.extend(recent)
+        ears.mic.last_loud, ears._interrupt["at"] = time.monotonic() - quiet_for, 0.0
+        return ears.interrupt_check(_FakeWhisper(text), own) is not None
+    assert not check("click the file menu at the top left")  # its own voice from the speakers
+    assert not check("then choose save as")
+    assert not check("click the fil menu then choos save")  # misheard, still its own words
+    assert not check("Thank you.")  # what speech models make up from noise
+    assert not check("wait stop", recent=speech[:3])  # a click or a cough: too short
+    assert check("wait, stop, how do I install it")
+    assert check("no I meant the other button")
+    assert check("the file menu, no wait, the other one")  # mostly new words, over its own
+    mouth.said.clear()
+
 def test_hands_free_question_is_sent_and_not_cancelled_by_typing():
     def run():
         assert hotkeys.start_listening("ask", [np.zeros((1600, 1), np.float32)])

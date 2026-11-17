@@ -50,7 +50,7 @@ WHISPER_SIZES = ["tiny.en", "base.en", "small.en", "medium.en", "small", "medium
 RATE_RANGE = (-5, 5)
 DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl:8b-instruct",
             "hotkey": "Ctrl + Shift", "dictate_hotkey": "Ctrl + Alt", "voice": "natural:en_US-lessac-medium", "rate": 0, "whisper": "small.en", "buddy": True,
-            "confirm_actions": False, "web_search": True, "wake_word": False, "follow_up": True,
+            "confirm_actions": False, "web_search": True, "wake_word": False, "follow_up": True, "interrupt": True,
             "intro_done": False,  # the welcome tour has been shown (it runs on the first start)
             "autostart": True,    # the installed app starts with Windows
             "setup_done": False,  # the first-start questions (downloads, start with Windows, the tour) are answered
@@ -101,7 +101,7 @@ def validate(raw):
     rate = raw.get("rate")
     if isinstance(rate, (int, float)) and not isinstance(rate, bool):
         c["rate"] = int(min(max(rate, RATE_RANGE[0]), RATE_RANGE[1]))
-    for k in ("web_search", "confirm_actions", "buddy", "wake_word", "fast", "follow_up", "intro_done", "autostart", "easy", "setup_done", "speech"):
+    for k in ("web_search", "confirm_actions", "buddy", "wake_word", "fast", "follow_up", "interrupt", "intro_done", "autostart", "easy", "setup_done", "speech"):
         if isinstance(raw.get(k), bool):
             c[k] = raw[k]
     if "setup_done" not in raw and "provider" in raw:  # set up before the first-start window existed

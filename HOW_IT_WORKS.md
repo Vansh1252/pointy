@@ -9,7 +9,7 @@ This file explains how the code is put together, so you can find your way around
 ```
 py pointy.py                         # start Pointy (runs `npm install` in ui\ the first time)
 cd ui; npm start                     # the same thing, started from the Electron side
-.venv\Scripts\python test_pointy.py  # 124 checks, no real model, microphone or screen needed
+.venv\Scripts\python test_pointy.py  # 125 checks, no real model, microphone or screen needed
 ```
 
 Pointy is two processes:
@@ -224,7 +224,14 @@ Small models make mistakes, so `replies.parse_reply` is forgiving:
 - The microphone keeps the last 4 s of sound, split into 0.1 s chunks marked loud or quiet against the background noise.
 - When a burst of speech ends (or has gone on for 2.5 s), `tiny.en` transcribes it and looks for "Pointy" (or a near spelling like "Pointie"). Silence costs nothing; each check is about 1 s of CPU.
 - On a match, recording starts with those words already in it, so "Hey Pointy, what's this?" in one breath works. It stops after 1.3 s of quiet, and from there it's the same as letting go of the keys (`hotkeys.finish_listening`).
-- It doesn't listen while Pointy is speaking, recording, or paused.
+- It doesn't listen for its name while Pointy is speaking, recording, or paused.
+
+**Interrupt by talking** (`ears.interrupt_check`, `hotkeys._wake_round`)
+- While Pointy speaks, the microphone stays on. When most of the last 0.8 s is loud and still going, `tiny.en` transcribes the last 1.5 s (at most every 0.7 s, so only speech costs CPU).
+- The mic also hears Pointy's own voice from the speakers. `mouth.speak` keeps the lines said in the last 30 s (`mouth.said`), and a heard word counts as Pointy's own when it's one of them or starts with the same four letters (a small model mishears "choose" as "choos"). Fillers that speech models invent from noise ("thank you", "um") don't count. At least two words, and 60% of them, must be someone else's.
+- Then it's an interruption: `start_listening` stops the voice and the answer (`bus.cancel`), the heard audio starts the new question, and recording ends after 1.3 s of quiet (`record_until_quiet`), as with "Hey Pointy".
+- When Pointy stops speaking, the audio kept meanwhile is thrown away (`hotkeys.spoke`), so its own last words never wake it.
+- Measured with Pointy's voice made in memory (never played), with and without room noise: three answers gave no false interruptions, and a second voice was caught in all three tests, alone or talking over the answer. The `interrupt` setting turns it off.
 
 **Faster follow-ups** (`brain.follow_up`)
 - After each answer, `brain.last_turn` keeps the messages that were sent, the model's raw answer, and the screenshot.

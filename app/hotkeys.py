@@ -145,6 +145,9 @@ def wake_word():
             time.sleep(2)
 
 
+spoke = [False]  # the mic was kept on while Pointy spoke (to hear an interruption)
+
+
 def _wake_round():
     f = bus.follow_up
     if f["armed"] and not mouth.speaker.busy and not ears.mic.recording.is_set():
@@ -152,6 +155,18 @@ def _wake_round():
         ears.mic.recent.clear()
         return
     following = time.monotonic() < f["until"]
+    if (mouth.speaker.busy and cfg["interrupt"] and cfg["speech"] and cfg["setup_done"] and not bus.paused.is_set()
+            and not ears.mic.recording.is_set()):  # talking over an answer stops it, and the new words are the question
+        heard = ears.interrupt_check(ears.preview_model(), mouth.recent_words())
+        spoke[0] = True
+        if heard is not None and start_listening("ask", heard):
+            log.info("interrupted: listening to the new question")
+            record_until_quiet()
+        return
+    if spoke[0]:  # it has just stopped speaking: what the mic kept meanwhile is its own voice
+        spoke[0] = False
+        ears.mic.recent.clear()
+        return
     if not (cfg["wake_word"] or following) or not cfg["speech"] or bus.paused.is_set() or ears.mic.recording.is_set() or mouth.speaker.busy:
         ears.mic.recent.clear()  # never react to Pointy's own voice, or to speech from before it was allowed
         return
@@ -159,6 +174,11 @@ def _wake_round():
     if heard is None or ears.mic.recording.is_set() or not start_listening("ask", heard, follow_up=following):
         return
     log.info("heard a follow-up" if following else "heard the wake word")
+    record_until_quiet()
+
+
+def record_until_quiet():
+    """Started by voice, with no keys held: the question ends when the user stops talking."""
     t0 = time.monotonic()
     while ears.mic.recording.is_set() and ears.mic.mode == "ask":
         time.sleep(0.1)

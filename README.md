@@ -79,6 +79,7 @@ You can change the ask key in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 or
 - **Circle to ask**: while holding the keys, loop your mouse around something ("what is this?") and a marigold line follows it. Pointy sends the screenshot with your circle outlined. On big screens it also sends a sharp zoomed-in crop, so small text stays readable.
 - **Shows what it hears**: the bubble shows your words live as you speak, so you can spot a mishearing before it answers.
 - **Starts talking sooner**: answers are streamed, so the voice starts as soon as the first line is written.
+- **Interrupt by talking**: start talking while Pointy is speaking ("wait, how do I install it?") and it stops at once and listens; what you said becomes the next question. It works through speakers, not just headphones: Pointy writes down what the microphone hears and compares it with what it's saying itself, so its own voice coming back from the speakers doesn't count as you. Turn it off in Settings → Talking to Pointy.
 - **Just ask a follow-up**: after a spoken answer it keeps listening for 6 seconds, so you can say "and how do I undo that?" without the hotkey (a soft coral ring breathes round the arrow while it waits). Coughs, clicks and the "Thank you." that speech models hear in background noise are ignored. On an unchanged screen a follow-up reuses the same request, so it's faster (13 s instead of 34 s in one test).
 - **Web search**: when a question needs facts that aren't on your screen, Pointy searches DuckDuckGo (no key needed), reads the top pages, answers, and lists its sources. Your screenshot never goes to the search: DuckDuckGo gets the search words (which the model writes, so they can include something from your screen), and the top two result pages see an ordinary visit from your PC. It only ever fetches public web addresses, never this PC or your local network.
 - **Read the whole page**: "summarise this", "explain this article": in browsers, Word, Notepad and PDF readers it copies the full text of the window (then puts your clipboard back), so it can answer about parts scrolled out of view. Never in terminals or unknown apps.
@@ -178,6 +179,6 @@ Pointy writes to `%APPDATA%\Pointy\pointy.log`: what it heard (and how loud), ho
 - **GPU problems with speech-to-text:** if the CUDA libraries are missing, Pointy switches to the CPU on its own and logs why.
 
 ## Check
-`.venv\Scripts\python test_pointy.py` runs 124 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
+`.venv\Scripts\python test_pointy.py` runs 125 checks against fake servers: no model, microphone or screen needed. See [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for what they cover.
 
 The demo video is made with code, in [Remotion](https://www.remotion.dev): it recreates Pointy's look rather than recording the screen.

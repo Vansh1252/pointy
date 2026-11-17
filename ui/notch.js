@@ -325,7 +325,7 @@ function fillForm(c) {
   F('voice').value = c.voice;
   F('rate').value = c.rate;
   rangeFill();
-  for (const k of ['wake_word', 'follow_up', 'buddy', 'confirm_actions', 'web_search', 'fast', 'autostart', 'easy', 'speech']) F(k).checked = !!c[k];
+  for (const k of ['wake_word', 'follow_up', 'interrupt', 'buddy', 'confirm_actions', 'web_search', 'fast', 'autostart', 'easy', 'speech']) F(k).checked = !!c[k];
   $('#privacy').textContent = c.privacy || '';
   $('#fast-privacy').textContent = c.fast_privacy || '';
   foldFast();
@@ -340,7 +340,7 @@ function collect() {
   for (const k of ['provider', 'url', 'model', 'key', 'hotkey', 'dictate_hotkey', 'whisper', 'voice',
     'fast_provider', 'fast_url', 'fast_model', 'fast_key', 'private_apps']) d[k] = F(k).value;
   d.rate = Number(F('rate').value);
-  for (const k of ['wake_word', 'follow_up', 'buddy', 'confirm_actions', 'web_search', 'fast', 'autostart', 'easy', 'speech']) d[k] = F(k).checked;
+  for (const k of ['wake_word', 'follow_up', 'interrupt', 'buddy', 'confirm_actions', 'web_search', 'fast', 'autostart', 'easy', 'speech']) d[k] = F(k).checked;
   return d;
 }
 let urlTimer = null;

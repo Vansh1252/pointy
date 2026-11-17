@@ -197,6 +197,42 @@ def wake_check(model):
     return chunks if WAKE.search(" ".join(text.split()[:3])) else None
 
 
+NOISE = {"thank", "thanks", "you", "bye", "okay", "ok", "hmm", "so", "uh", "um", "the", "a", "for", "watching"}
+_interrupt = {"at": 0.0}
+
+
+def own_word(word, own):
+    """Pointy's own word, as a small model may mishear it from the speakers ("explain" for "explanation")."""
+    return word in own or (len(word) >= 4 and any(o.startswith(word[:4]) for o in own if len(o) >= 4))
+
+
+def interrupt_check(model, own):
+    """While Pointy is speaking: the last moments of audio if the user has started talking over it, else None.
+    The mic hears Pointy's voice from the speakers too, so what it heard is transcribed and compared with what
+    Pointy has been saying (`own`, its words): mostly the same words is the echo; mostly other words is the user."""
+    recent = list(mic.recent)
+    now = time.monotonic()
+    if (model is None or len(recent) < 8 or sum(loud for _, loud in recent[-8:]) < 6  # 0.6 s of sound in the last 0.8
+            or now - mic.last_loud > 0.3 or now - _interrupt["at"] < 0.7):
+        return None
+    _interrupt["at"] = now
+    chunks = [c for c, _ in recent[-15:]]  # the last 1.5 s
+    try:
+        segs, _ = model.transcribe(np.concatenate(chunks).flatten(), language="en", beam_size=1, temperature=0.0,
+                                   condition_on_previous_text=False, vad_filter=True, max_new_tokens=30)
+        text = speech_text(segs)
+    except Exception:
+        log.exception("interrupt check failed")
+        return None
+    words = [w for w in re.findall(r"[a-z']+", text.lower()) if w not in NOISE]
+    theirs = [w for w in words if not own_word(w, own)]
+    if len(theirs) < 2 or len(theirs) < 0.6 * len(words):
+        return None
+    log.info("heard the user talk over the answer: %r", text)
+    mic.recent.clear()
+    return chunks
+
+
 def speech_started():
     """Follow-up listening: the audio heard so far if someone has started talking (most of the last 0.6 s was
     loud, so a click or a cough doesn't count), else None."""
