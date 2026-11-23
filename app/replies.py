@@ -69,7 +69,7 @@ def plain(say, details=""):
     """An answer that only says something."""
     return {"say": say, "details": details, "steps": [], "act": parse_act(None), "remember": [], "forget": [],
             "search": "", "sketch": None, "task": "", "draw": [], "watch": "", "remind": None, "cancel_reminders": [],
-            "clipboard": "", "translate": [], "make": ""}
+            "clipboard": "", "translate": [], "make": "", "confetti": False}
 
 
 def parse_reply(raw):
@@ -122,7 +122,8 @@ def parse_reply(raw):
             "cancel_reminders": [i for i in r.get("cancel_reminders") or [] if isinstance(i, int) and not isinstance(i, bool)],
             "clipboard": r["clipboard"].strip()[:20000] if isinstance(r.get("clipboard"), str) else "",
             "translate": parse_translate(r.get("translate")),
-            "make": clean(r.get("make"), 1000)}
+            "make": clean(r.get("make"), 1000),
+            "confetti": r.get("confetti") is True}
 
 
 def parse_translate(items):
@@ -253,6 +254,8 @@ TRANSLATE_WORDS = re.compile(r"\btranslat|\bin (english|hindi|spanish|french|ger
                              r"\bwhat does (this|it|that) (say|mean)\b", re.I)
 MAKE_WORDS = re.compile(r"\b(make|build|create|show|animat\w*|simulat\w*|3d|model|game|timer|stopwatch|"
                         r"converter|calculator|tool|widget|visuali[sz]\w*)\b", re.I)
+CONFETTI_WORDS = re.compile(r"\bconfetti|\bcelebrat|\bcongrat|\bparty\b|\bhooray|\byay\b|\bwoo+\b|"
+                            r"\b(i|we) (did it|passed|won|got (it|the job))\b", re.I)
 CLIP_WORDS = re.compile(r"\bcop(y|ied)\b|\bclipboard|\bpaste", re.I)
 # Words that ask Pointy to do something on the PC. Without one, an action in the reply came from what's on the
 # screen (a web page can say "open evil.com"), not from the user, so it's dropped.
@@ -363,6 +366,8 @@ def only_what_was_asked(reply, question, may_act=True):
         reply["task"] = ""
     if reply.get("make") and (acting or not MAKE_WORDS.search(question)):
         reply["make"] = ""
+    if reply.get("confetti") and not CONFETTI_WORDS.search(question):
+        reply["confetti"] = False
     if acting:  # "google best laptops" opens the search for them; Pointy doesn't also look it up itself first
         reply["search"] = ""
     return reply

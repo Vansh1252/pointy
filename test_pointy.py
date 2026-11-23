@@ -1744,6 +1744,15 @@ def test_every_kind_of_ui_event_has_a_handler():
     assert put and not put - handled, put - handled
 
 
+def test_confetti_only_when_the_user_celebrates():
+    assert replies.parse_reply('{"say": "Yay!", "confetti": true}')["confetti"] is True
+    assert replies.parse_reply('{"say": "Yay!", "confetti": "yes"}')["confetti"] is False  # only a real true
+    r = replies.parse_reply('{"say": "Congrats!", "confetti": true}')
+    assert replies.only_what_was_asked(r, "I passed my exam!")["confetti"]
+    r = replies.parse_reply('{"say": "Here it is.", "confetti": true}')
+    assert not replies.only_what_was_asked(r, "where is the export button")["confetti"]
+
+
 def test_a_cancelled_question_hangs_up_and_stays_quiet():
     class Slow(BaseHTTPRequestHandler):
         def do_POST(self):

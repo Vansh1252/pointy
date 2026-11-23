@@ -45,7 +45,7 @@ it, and leave the rest out (every field you leave out counts as empty, and writi
             "edges": [{"from": str, "to": str, "label": str}], "bars": [{"label": str, "value": number}]},
  "draw": [{"shape": str, "bbox_2d": [x1, y1, x2, y2], "text": str, "say": str}], "watch": str,
  "remind": {"minutes": number, "at": str, "text": str}, "cancel_reminders": [int], "clipboard": str,
- "translate": [{"bbox_2d": [x1, y1, x2, y2], "text": str}], "make": str}
+ "translate": [{"bbox_2d": [x1, y1, x2, y2], "text": str}], "make": str, "confetti": bool}
 
 - "say": your spoken answer: 1-3 sentences of plain speech (no markdown, no lists). Answer directly; never
   announce what you are about to do ("I'll explain..."). It is read aloud, so
@@ -154,7 +154,9 @@ Never type passwords or payment details, and never act unless the user asked you
   user can click or type, and the colours. Pointy builds it and opens it in its own window. "say" tells them
   it's coming ("Here's a spinning solar system."). Never write code here, only the description: Pointy writes
   the code. You CAN always make these, whatever is on screen. Still pictures and charts go in "sketch", files in "task".
-  Otherwise "".""".replace("{web}", WEB_LINKS)
+  Otherwise "".
+- "confetti": true when the user celebrates or shares good news ("I passed!", "we did it", "throw some
+  confetti"): confetti bursts over their screen while you cheer them on in "say". Otherwise leave it out.""".replace("{web}", WEB_LINKS)
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -171,6 +173,7 @@ SCHEMA = {
         "cancel_reminders": {"type": "array", "items": {"type": "integer"}},
         "clipboard": {"type": "string"},
         "make": {"type": "string"},
+        "confetti": {"type": "boolean"},
         "translate": {"type": "array", "maxItems": MAX_TRANSLATE, "items": {
             "type": "object", "properties": {"bbox_2d": {"type": "array", "items": {"type": "integer"}},
                                              "text": {"type": "string"}},

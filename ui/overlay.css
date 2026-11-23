@@ -117,3 +117,9 @@ body.easy .label { font-size: 15px; }
 .f-small { font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; }
 .f-hand { font-family: "Ink Free", "Segoe Print", cursive; }
 .outlined { stroke: rgba(8, 7, 5, .8) !important; stroke-width: 4.4px; paint-order: stroke; stroke-linejoin: round; }
+
+/* ---- confetti ---- */
+.confetti { position: absolute; width: 8px; height: 14px; border-radius: 2px; pointer-events: none;
+  animation: confetti-fall 3s ease-in forwards; }
+@keyframes confetti-fall { to { transform: translate(var(--drift), var(--fall)) rotate(var(--spin)); opacity: .8; } }
+@media (prefers-reduced-motion: reduce) { .confetti { display: none; } }

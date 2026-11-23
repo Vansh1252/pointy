@@ -524,6 +524,8 @@ def present(reply, geom):
     """Speak the intro, then show and speak each step in turn. The UI thread does the drawing."""
     steps = reply["steps"]
     bus.ui.put(("answer", reply))
+    if reply.get("confetti"):
+        bus.ui.put(("confetti", None))
     if reply.get("translate"):  # laid over the original text, until Esc or the next question
         bus.ui.put(("translate", [(replies.to_rect(t["box"], geom), t["text"]) for t in reply["translate"]]))
     sk = reply.get("sketch")

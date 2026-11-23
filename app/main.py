@@ -207,6 +207,8 @@ def handle(kind, data):
         send("reveal", {"canvas": "doodle", "id": piece_id})
         if shape["say"]:
             say(shape["say"], sticky=True)
+    elif kind == "confetti":
+        send("confetti")
     elif kind == "drawing_done":
         send("linger", {"canvas": "doodle", "seconds": 20})
     elif kind == "task_start":

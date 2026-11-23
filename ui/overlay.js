@@ -433,6 +433,25 @@ function setState(s) {
   if (s === 'idle' || s === 'paused') clearTrail();
 }
 
+// Confetti over the monitor you're on: each piece falls with a CSS animation and removes itself.
+function confetti() {
+  const s = screenAt(cursor.x, cursor.y), colors = ['#f5b700', '#ff6b5e', '#4cc9f0', '#80ed99', '#c77dff'];
+  for (let i = 0; i < 120; i++) {
+    const p = document.createElement('i');
+    p.className = 'confetti';
+    p.style.left = `${s.x + Math.random() * s.width}px`;
+    p.style.top = `${s.y - 20}px`;
+    p.style.background = colors[i % colors.length];
+    p.style.setProperty('--fall', `${s.height + 40}px`);
+    p.style.setProperty('--drift', `${(Math.random() - 0.5) * 200}px`);
+    p.style.setProperty('--spin', `${Math.random() * 1440 - 720}deg`);
+    p.style.animationDelay = `${Math.random() * 0.8}s`;
+    p.style.animationDuration = `${2.5 + Math.random() * 1.5}s`;
+    p.addEventListener('animationend', () => p.remove());
+    $('#world').appendChild(p);
+  }
+}
+
 P.on((m) => {
   const d = m.d;
   wake();
@@ -456,8 +475,9 @@ P.on((m) => {
     case 'drawing': canvases.doodle.start(d); break;
     case 'reveal': canvases[d.canvas].reveal(d.id); break;
     case 'linger': canvases[d.canvas].linger(d.seconds); break;
-    case 'escape': dismiss(); fadeInk(); eachCanvas((c) => c.fade()); clearLabels(); break;
+    case 'escape': document.querySelectorAll('.confetti').forEach((p) => p.remove()); dismiss(); fadeInk(); eachCanvas((c) => c.fade()); clearLabels(); break;
     case 'labels': showLabels(d); break;
+    case 'confetti': confetti(); break;
     case 'level': S.level = d[0]; break;
     case 'glance': S.follow = d.follow_up; buddyEl.classList.toggle('follow', d.follow_up); break;
     case 'displays':
