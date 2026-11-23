@@ -116,6 +116,8 @@ You can change the ask key in Settings (Ctrl + Alt, Right Ctrl, Right Alt, F8 or
 - **Clipboard history**: "what did I copy earlier" lists your last copies; "paste what I copied before this" or "paste number 3" pastes one where your cursor is. Kept in memory only (gone when Pointy quits), never sent to the model unless you ask about it, and it skips copies from password managers and your private apps.
 - **Focus timer**: "focus for 25 minutes", "start a pomodoro". Pointy tells you when the time is up. (Windows has no switch apps may use for Do Not Disturb, so turn that on yourself if you want it.)
 - **Instant answers**: "what time is it", "what's the date", "what's 15% of 2400", "12 times 7", "30 celsius in fahrenheit", "how many cm in 6 feet". Answered at once, without the model (small models get sums wrong).
+- **Weather**: "what's the weather?", "weather in Pune", "will it rain tomorrow?". Answered at once from Open-Meteo (free, no account): the city's name goes to its place search, then only the place's position goes to the forecast. The first city you ask about is remembered (change it with "my city is ..."). Temperatures are in Celsius.
+- **Good morning briefing**: say "good morning" (or "brief me") and Pointy tells you the day and date, the weather, today's reminders, how many notes you have, and the battery if it's low.
 - **Confetti**: share good news ("I passed my exam!", "we did it") and confetti falls over your screen.
 - **Watch mode**: "tell me when the download finishes". Pointy looks every few seconds (asking the model only when the screen has changed) and speaks up when it happens. "Stop watching" stops it.
 

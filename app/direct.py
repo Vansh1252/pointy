@@ -5,7 +5,7 @@ doesn't). Anything not exactly one of these shapes goes to the model as before."
 import re
 import urllib.parse
 
-from . import chat, clips, desk, files, hands, health, instant, meeting, notes, reminders, replies, settings, win32
+from . import chat, clips, desk, files, hands, health, instant, meeting, notes, reminders, replies, settings, weather, win32
 
 LEAD = re.compile(r"^(?:(?:hey |ok |okay )?pointy[,.!]?\s*|bro[,.!]?\s*|please\s+|(?:can|could|will|would) you\s+|"
                   r"just\s+|now\s+)+", re.I)
@@ -68,6 +68,9 @@ def reply(question):
     got = meeting.reply(q)  # "take notes of this meeting", "what did they just say"
     if got:
         return {"say": got[0], "details": got[1]}
+    said = weather.reply(q)  # "what's the weather", "will it rain tomorrow", "good morning"
+    if said:
+        return {"say": said}
     got = health.reply(q)  # "how's my battery", "why is my pc slow"
     if got:
         return {"say": got[0], "details": got[1]}

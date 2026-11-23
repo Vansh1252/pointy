@@ -55,6 +55,7 @@ DEFAULTS = {"provider": "Ollama", "url": PROVIDERS["Ollama"], "model": "qwen3-vl
             "autostart": True,    # the installed app starts with Windows
             "setup_done": False,  # the first-start questions (downloads, start with Windows, the tour) are answered
             "speech": True,       # talking to Pointy: needs the speech models (downloaded once, with permission)
+            "city": None,         # for the weather: {"name", "lat", "lon"}, set the first time one is named
             "easy": False,        # Easy mode: bigger bubble text, a slower voice, simpler words
             # apps Pointy never takes a screenshot of while they're in front (Settings > Privacy)
             "private_apps": "1Password, Bitwarden, KeePass, KeePassXC, LastPass, Dashlane",
@@ -104,6 +105,10 @@ def validate(raw):
     for k in ("web_search", "confirm_actions", "buddy", "wake_word", "fast", "follow_up", "interrupt", "intro_done", "autostart", "easy", "setup_done", "speech"):
         if isinstance(raw.get(k), bool):
             c[k] = raw[k]
+    city = raw.get("city")
+    if isinstance(city, dict) and isinstance(city.get("name"), str) and all(
+            isinstance(city.get(k), (int, float)) and not isinstance(city.get(k), bool) for k in ("lat", "lon")):
+        c["city"] = {"name": city["name"], "lat": city["lat"], "lon": city["lon"]}
     if "setup_done" not in raw and "provider" in raw:  # set up before the first-start window existed
         c["setup_done"] = True
     if "provider" not in raw:  # fresh install

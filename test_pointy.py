@@ -1744,6 +1744,7 @@ def test_every_kind_of_ui_event_has_a_handler():
     assert put and not put - handled, put - handled
 
 
+
 def test_confetti_only_when_the_user_celebrates():
     assert replies.parse_reply('{"say": "Yay!", "confetti": true}')["confetti"] is True
     assert replies.parse_reply('{"say": "Yay!", "confetti": "yes"}')["confetti"] is False  # only a real true
@@ -1751,6 +1752,41 @@ def test_confetti_only_when_the_user_celebrates():
     assert replies.only_what_was_asked(r, "I passed my exam!")["confetti"]
     r = replies.parse_reply('{"say": "Here it is.", "confetti": true}')
     assert not replies.only_what_was_asked(r, "where is the export button")["confetti"]
+
+
+def test_weather_and_the_morning_briefing():
+    import datetime as _dt
+    from app import weather
+    fake = {"current": {"temperature_2m": 30.4, "apparent_temperature": 35.0, "weather_code": 2},
+            "daily": {"temperature_2m_max": [33, 31], "temperature_2m_min": [24, 23],
+                      "precipitation_probability_max": [10, 70], "weather_code": [2, 63]}}
+    asked = []
+    def fake_json(url):
+        asked.append(url)
+        return {"results": [{"name": "Pune", "latitude": 18.5, "longitude": 73.9}]} if "geocoding" in url else fake
+    real = weather._json, config.save_config, config.cfg.get("city"), weather.reminders.load, weather.notes.load
+    weather._json, config.save_config = fake_json, lambda: None
+    try:
+        config.cfg["city"] = None
+        assert "Which city" in weather.reply("what's the weather")
+        said = weather.reply("weather in Pune")
+        assert said == "It's 30 degrees and partly cloudy in Pune, but it feels like 35. Today: 24 to 33, and no rain expected.", said
+        assert config.cfg["city"]["name"] == "Pune"  # remembered, so no city is needed next time
+        assert weather.reply("will it rain tomorrow") == "Tomorrow in Pune: rainy, 23 to 31 degrees, with a 70% chance of rain."
+        assert config.validate({"city": config.cfg["city"]})["city"] == config.cfg["city"]  # survives a Settings save
+        assert config.validate({"city": {"name": "x"}})["city"] is None
+        now = _dt.datetime(2026, 11, 23, 8, 5)
+        weather.reminders.load = lambda: [{"id": 1, "text": "Call Ravi", "due": _dt.datetime(2026, 11, 23, 17, 0).timestamp()},
+                                          {"id": 2, "text": "Next week", "due": _dt.datetime(2026, 11, 30, 9, 0).timestamp()}]
+        weather.notes.load = lambda: [{"id": 1, "text": "x", "when": ""}]
+        b = weather.briefing(now)
+        assert b.startswith("Good morning! It's Monday, 23 November, 08:05. It's 30 degrees"), b
+        assert "1 reminder today: Call Ravi at 17:00." in b and "Next week" not in b and "1 note;" in b, b
+        assert weather.reply("good morning") and weather.reply("what's the weather on this page") is None
+        weather._json = lambda url: (_ for _ in ()).throw(OSError("offline"))
+        assert "couldn't get the weather" in weather.reply("what's the weather")
+    finally:
+        weather._json, config.save_config, config.cfg["city"], weather.reminders.load, weather.notes.load = real
 
 
 def test_a_cancelled_question_hangs_up_and_stays_quiet():
