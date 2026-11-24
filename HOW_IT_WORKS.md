@@ -96,7 +96,7 @@ Each module has one job. The groups below follow the path a question takes.
 
 Two conventions keep the modules apart:
 - **Import modules, not names:** write `from . import brain`, then call `brain.ask(...)`. Tests can then swap in a fake `brain.ask`, and it's always obvious where a function lives. The one exception is `cfg`, imported directly because it's never replaced, only updated.
-- **No import cycles in the model code.** For example, `brain` doesn't import `conversation`: when the conversation wants early speech, it passes a callback in (`on_say`).
+- **No import cycles** (`test_no_import_cycles_between_pointy_modules` fails on one, naming the loop). For example, `brain` doesn't import `conversation`: when the conversation wants early speech, it passes a callback in (`on_say`).
 
 ## Threads
 

@@ -1789,6 +1789,35 @@ def test_weather_and_the_morning_briefing():
         weather._json, config.save_config, config.cfg["city"], weather.reminders.load, weather.notes.load = real
 
 
+
+def test_no_import_cycles_between_pointy_modules():
+    """Dependencies flow one way (HOW_IT_WORKS: "No import cycles"). Every import counts, inside functions too:
+    `from . import brain`, `from .config import cfg`, `from app import x`, `import app.x`."""
+    import ast
+    mods = {p.stem for p in Path("app").glob("*.py")}
+    graph = {}
+    for name in mods:
+        deps = set()
+        for node in ast.walk(ast.parse(Path(f"app/{name}.py").read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom):
+                if node.level == 1 or node.module == "app":  # from . import brain / from app import brain
+                    deps |= {node.module.split(".")[0]} if node.level == 1 and node.module else {a.name for a in node.names}
+                elif node.module and node.module.startswith("app."):  # from app.config import cfg
+                    deps.add(node.module.split(".")[1])
+            elif isinstance(node, ast.Import):
+                deps |= {a.name.split(".")[1] for a in node.names if a.name.startswith("app.")}
+        graph[name] = (deps & mods) - {name}
+    done = set()  # modules already shown to lead to no cycle
+    def walk(path):
+        for d in sorted(graph[path[-1]]):
+            assert d not in path, "import cycle: " + " -> ".join(path[path.index(d):] + [d])
+            if d not in done:
+                walk(path + [d])
+        done.add(path[-1])
+    for n in sorted(mods):
+        walk([n])
+    assert graph["conversation"] and graph["main"]  # the parse really found imports
+
 def test_a_cancelled_question_hangs_up_and_stays_quiet():
     class Slow(BaseHTTPRequestHandler):
         def do_POST(self):

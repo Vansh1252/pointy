@@ -108,7 +108,7 @@ def briefing(now=None):
                    key=lambda r: r["due"])
     if today:
         lines.append(f"You have {len(today)} reminder{'s' if len(today) != 1 else ''} today: "
-                     + "; ".join(f"{r['text']} at {reminders.clock(r['due'])}" for r in today) + ".")
+                     + "; ".join(f"{r['text']} at {dt.datetime.fromtimestamp(r['due']):%H:%M}" for r in today) + ".")
     else:
         lines.append("Nothing on your reminders today.")
     n = len(notes.load())
